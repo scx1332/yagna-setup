@@ -124,6 +124,7 @@ fi
 sleep 3
 
 echo "==> driver: $CYCLES task cycles, +${STEP}s event injected after cycle $FLIP_AFTER"
+# The SDK spawns gftp, which has to be on PATH and reach the requestor's bus.
 (
     cd "$TESTDIR/driver"
     ACTIVITY_DB="$RUN/provider/yagnadir/activity.db" \
@@ -131,6 +132,7 @@ echo "==> driver: $CYCLES task cycles, +${STEP}s event injected after cycle $FLI
     YAGNA_APPKEY="clockskewReqKey" \
     YAGNA_API_URL="http://127.0.0.1:7553" \
     YA_PAYMENT_NETWORK="hoodi" \
+    PATH="$BIN_DIR:$PATH" GSB_URL="tcp://127.0.0.1:7552" \
     node driver.js 2>&1 | tee "$RUN/driver.log"
 )
 
