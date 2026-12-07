@@ -1,135 +1,103 @@
-# Use debian based system (preferably ubuntu)
+# yagna-setup
 
-* Won't work on apple systems
-* On Windows it can work with WSL2, but it is a lot of pain and this tutorial won't cover it
-* Payments are disabled, so no payment testing for now
+End-to-end tests of yagna 0.19.0, the release in which yagna's networking
+moves from ya-relay to golem-p2p (the `p2p` net). Tests of older yagna
+versions live in another repository. Linux x86_64 only.
 
-# Install build dependencies (especially for ya-runtime-vm)
+## Release under test
 
-Install docker - make sure to have user access to docker (add user to docker group)
+`download_binaries.sh` installs the provider and requestor bundles of the
+release under test and the VM runtime into `golem/downloaded`:
 
-For example here:
-https://www.digitalocean.com/community/tutorials/how-to-install-and-use-docker-on-ubuntu-20-04
+| variable | default |
+| --- | --- |
+| `YAGNA_REPO` | `scx1332/yagna-dev` |
+| `YAGNA_TAG` | `pre-rel-v0.19.0-p2p3` |
+| `RUNTIME_VM_TAG` | `v0.5.3` (`golemfactory/ya-runtime-vm`) |
 
+`YAGNA_TAG` there is the only place that pins the release; the workflows and
+test scripts take it from there.
 
-Install rust
-```bash
-curl https://sh.rustup.rs -sSf | sh
-# add target x86_64-unknown-linux-musl 
-rustup target add x86_64-unknown-linux-musl
-```
+## Network
 
-```bash
-sudo apt-get update
-sudo apt-get install cmake
-sudo apt-get install git-lfs 
-sudo apt-get install libssl-dev
-sudo apt-get install build-essential
-sudo apt-get install musl-tools
-sudo apt-get install autoconf
-sudo apt-get install libtool
-sudo apt-get install gperf
-```
+The nodes run without net settings, so they use yagna 0.19.0's defaults: the
+`p2p` net with the relay and directory of the dev testnet. Nodes of other
+runs are on that network too, so every run uses a subnet of its own:
+`YAGNA_SUBNET` (each workflow job sets it to `ci-<run id>-<attempt>[-<matrix
+id>]`). Providers take it as `SUBNET`; golem-js and the examples read
+`YAGNA_SUBNET`.
 
-add your user to kvm group, otherwise you won't be able to run ya-runtime-vm without root privileges
-```bash
-sudo adduser $USER kvm
-```
-note!: you need to reboot to apply the changes (probably logout and login is enough, but didn't test it)
+`examples/relay-identity-switch` runs its own relay and directory (from the
+`ghcr.io/golemfactory/golem-p2p` image) and shows the settings for another
+network: `YA_NET_RELAY_URLS`, `YA_NET_DIRECTORY_URLS`, `YA_NET_RELAY_CA` and
+`YA_NET_P2P_BIND_ADDR`.
 
-## Clone the repositories
+## Workflows
 
-```bash
-mkdir golem
-cd golem
+| workflow | what it checks | test accounts |
+| --- | --- | --- |
+| `base_same_id.yml` | two golem-js clients on one requestor identity, payments | 1 per job, 4 jobs |
+| `debit_note_test.yml` | debit notes over a long activity, payments | 1 per job, 2 jobs |
+| `multi_allocations.yml` | deposit and wallet allocations, two activities on one agreement | 2 per job, 6 jobs |
+| `test_transfer.yml` | file upload and download through the exe-unit | none |
+| `graceful_shutdown.yml` | `golemsp stop --graceful` (manual dispatch only) | none |
+| `clock_skew_event_loss.yml` | regression test for golemfactory/yagna#3569 | none |
+| `relay_identity_switch.yml` | a node stays reachable after it changes its default identity | none |
+| `provision_account.yml` | funds 10 new test accounts and adds them to the key server; sends the ETH of up to 10 used ones back | adds 10 |
 
-# clone ya-runtime-vm
-# binaries:
-# ya-runtime-vm - runtime plugin for executing tasks in virtual machine (qemu)
-# vmrt - not builded (qemu binary)
-git lfs install
-git clone https://github.com/golemfactory/ya-runtime-vm.git
-(cd ya-runtime-vm && git submodule update --init --recursive)
+Funded workflows take test accounts (private keys) from the key server and
+return them as used afterwards. Besides the dev testnet, the workflows depend
+on the Golem image registry (`registry.golem.network`, for the VM images), a
+Hoodi RPC and, for provisioning, the Golem Hoodi faucet. Repository secrets:
 
-# clone self test image
-# self test image for ya-runtime-vm
-git clone https://github.com/golemfactory/ya-self-test-img.git
+* `PRIVATE_KEY_SERVER_KEY`: bearer key of the key server.
+* `HOODI_GETH_ADDR`: Hoodi RPC URL. The provisioning workflow also patches its
+  payment config with it, because `erc20_processor` v0.5.1 does not support the
+  Hoodi environment override. Logs are uploaded only after
+  `advanced/redact_rpc_archive.py` has removed it from them.
 
-# clone yapapi
-# python sdk for golem
-git clone https://github.com/golemfactory/yapapi.git
+## Running locally
 
-# clone ya-service-bus
-# binaries:
-# ya-sb-router - central-net router
-git clone https://github.com/golemfactory/ya-service-bus.git
+Needs Python 3, Node.js, `/dev/kvm` access (VM runtime) and internet access.
 
-# clone ya-relay
-# todo
-git clone https://github.com/golemfactory/ya-relay.git
-
-# clone gvmkit-build-rs
-# binaries: 
-# gvmkit-build - used for building images for ya-runtime-vm
-git clone https://github.com/golemfactory/gvmkit-build-rs.git
-
-# clone yagna
-# binaries:
-# yagna - main service
-# exe-unit - execution unit (between ya-provider and ya-runtime-vm)
-# ya-provider - provider service
-# gftp - file transfer utility
-# golemsp - golem service starter (not needed)
-git clone https://github.com/golemfactory/yagna.git
-```
-
-# First step run router locally, this will let you run services locally
-
-Run it in screen or separate terminal
-```bash
-cd golem/ya-service-bus
-cargo build --release -p ya-sb-router --features "bin"
-./target/release/ya-sb-router -l tcp://0.0.0.0:5555
-```
-
-# Build ya-runtime-vm
+The transfer test, as `test_transfer.yml` runs it (no funds needed):
 
 ```bash
-cd golem/ya-runtime-vm
-cargo build
-cp target/debug/ya-runtime-vm ../binaries/
+./download_binaries.sh
+export PATH="$PWD/golem/downloaded:$PATH"
+export EXE_UNIT_PATH="$PWD/golem/downloaded/plugins/ya-*.json"
+export YAGNA_SUBNET="test-$(openssl rand -hex 4)"
+python3 advanced/prepare_runtime.py --num-providers 1   # golem/requestor, golem/provider_0
+
+printf '%s\n' YAGNA_AUTOCONF_APPKEY=66iiOdkvV29 YAGNA_APPKEY=66iiOdkvV29 \
+    YA_PAYMENT_NETWORK=hoodi YAGNA_DEV_SKIP_ALLOCATION_VALIDATION=1 \
+    GSB_URL=tcp://127.0.0.1:7464 >>golem/requestor/.env
+(cd golem/requestor && yagna service run >yagna.log 2>&1 &)
+
+cd golem/provider_0
+golemsp setup --no-interactive
+ya-provider preset update --no-interactive --name=vm --price="cpu=0.016" --price="duration=1.111"
+yagna service run >yagna.log 2>&1 &
+sleep 10
+ya-provider run >provider.log 2>&1 &
+cd ../..
+
+cd examples/transfertest
+npm install
+YAGNA_APPKEY=66iiOdkvV29 GSB_URL=tcp://127.0.0.1:7464 npm test
 ```
 
-# Build yagna binaries
+The other workflows follow the same pattern. Each node reads the `.env` of the
+directory it runs in; stop one with `yagna service shutdown` from there.
+`examples/clock-skew-event-loss/run_test.sh` and
+`examples/relay-identity-switch/run_test.sh` start their own nodes; see the
+README next to each. `./cleanup.sh` removes `golem/`.
 
-```bash
-cd golem/yagna
-cargo build
-cp target/debug/yagna ../binaries/
-cp target/debug/exe-unit ../binaries/
-cp target/debug/ya-provider ../binaries/
-cp target/debug/gftp ../binaries/
-```
+For Hoodi payments set `HOODI_GETH_ADDR` in the environment or in the ignored
+root `.env`; `advanced/prepare_runtime.py` copies it into the generated node
+environments. For the multi-allocation example export it or put it in that
+example's `.env`.
 
-# Run actions
-
-## Download the development release
-
-`bash download_binaries.sh` installs the provider and requestor bundles from
-`pre-rel-v0.18.1-dev.1`, together with the pinned VM runtime and service-bus router,
-into `golem/downloaded`.
-
-Bundles are downloaded directly from public GitHub releases; no token or GitHub
-CLI login is required. Override `YAGNA_TAG` to select another release.
-
-## Hoodi RPC
-
-Set `HOODI_GETH_ADDR=https://hoodi.infura.io/v3/<key>` in the ignored root
-`.env`. `advanced/prepare_runtime.py` copies this setting into generated
-requestor and provider environments; an exported `HOODI_GETH_ADDR` takes
-precedence. For the multi-allocation example, export the same setting or put
-it in that example's `.env`.
-
-GitHub Actions reads the full URL from the repository secret `HOODI_GETH_ADDR`.
-The provisioning workflow also patches its payment config because
-`erc20_processor` v0.5.1 does not support the Hoodi environment override.
+The other examples (`deposit-js`, `deposit-ts`, `jsexecutor`,
+`multi-allocation-double-activity/index-CoreAPI.mjs`,
+`debitnotetest/index-double-activity.js`) are not run by any workflow.
