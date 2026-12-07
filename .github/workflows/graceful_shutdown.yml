@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       yagna_tag:
-        description: 'tag of the golemfactory/yagna (pre-)release holding the bundle to test'
+        description: 'yagna release to test (default: the one in download_binaries.sh)'
         required: false
-        default: 'pre-rel-v0.18.1-dev.1'
+        default: ''
       task_duration_sec:
         description: 'How long the task computes on the provider'
         required: false
@@ -19,16 +19,19 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
+      # The nodes join the shared dev testnet (yagna's default net settings);
+      # a subnet of this job's own keeps other jobs' nodes from matching.
+      YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-#### Install the selected Yagna release and the pinned runtime and router.
+#### Install the selected Yagna release and the pinned runtime.
 
       - name: Download and install binaries
         run: |
           /bin/bash download_binaries.sh
         env:
-          YAGNA_TAG: ${{ github.event.inputs.yagna_tag || 'pre-rel-v0.18.1-dev.1' }}
+          YAGNA_TAG: ${{ github.event.inputs.yagna_tag }}
 
       - name: Install binaries
         run: |
@@ -36,16 +39,9 @@ jobs:
           sudo mv golem/downloaded/plugins /usr/lib/yagna/plugins
           sudo mv golem/downloaded/* /usr/bin/
 
-#### Central net router is responsible for local communication of the nodes
-
-      - name: Run central-net router
-        run: |
-          ya-sb-router -l tcp://127.0.0.1:5555&
-          echo CENTRAL_NET_HOST=127.0.0.1:5555 >> $GITHUB_ENV
-
       - name: Prepare runtime
         run: |
-          python advanced/prepare_runtime.py --mode central --num-providers 1
+          python advanced/prepare_runtime.py --num-providers 1
 
 #### No real funds: the erc20 driver is told to skip allocation validation
 #### (YAGNA_DEV_SKIP_ALLOCATION_VALIDATION), so allocations validate as funded.
@@ -102,7 +98,6 @@ jobs:
 
       - name: Run graceful shutdown test
         run: |
-          echo "YAGNA_SUBNET=public" > examples/graceful-shutdown/.env
           examples/graceful-shutdown/run_test.sh
         env:
           YAGNA_APPKEY: 66iiOdkvV29

@@ -1,8 +1,8 @@
 #!/bin/bash
 # End-to-end test for `golemsp stop --graceful`.
 #
-# Expects a running local setup: ya-sb-router, a requestor yagna and a provider
-# node (yagna + ya-provider) started with the DEFAULT data directories, because
+# Expects a running local setup: a requestor yagna and a provider node
+# (yagna + ya-provider) started with the DEFAULT data directories, because
 # `golemsp stop` looks the pids up in ~/.local/share/{yagna,ya-provider} and
 # ignores YAGNA_DATADIR / DATA_DIR.
 #
@@ -319,7 +319,7 @@ if [ -n "$PROVIDER_RUN_DIR" ]; then
     # counter such a stale offer - the daemon accepts it into a subscription
     # no agent polls any more and the negotiation hangs forever. A fresh
     # subnet makes only the freshly started provider's offer match.
-    NOTICE_SUBNET="${NOTICE_SUBNET:-notice-$$}"
+    NOTICE_SUBNET="${NOTICE_SUBNET:-${YAGNA_SUBNET:-public}-notice}"
     (
         cd "$PROVIDER_RUN_DIR" || exit 1
         export YAGNA_APPKEY="$PROVIDER_APPKEY" YAGNA_API_URL="$PROVIDER_API_URL"

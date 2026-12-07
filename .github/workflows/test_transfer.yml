@@ -19,6 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
+      # The nodes join the shared dev testnet (yagna's default net settings);
+      # a subnet of this job's own keeps other jobs' nodes from matching.
+      YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -34,18 +37,11 @@ jobs:
           sudo mv golem/downloaded/plugins /usr/lib/yagna/plugins
           sudo mv golem/downloaded/* /usr/bin/
 
-#### Central net router is responsible for local communication of the nodes
-
-      - name: Run central-net router
-        run: |
-          ya-sb-router -l tcp://127.0.0.1:5555&
-          echo CENTRAL_NET_HOST=127.0.0.1:5555 >> $GITHUB_ENV
-
 #### Generate requestor/provider runtime directories
 
       - name: Prepare runtime
         run: |
-          python advanced/prepare_runtime.py --mode central --num-providers 1
+          python advanced/prepare_runtime.py --num-providers 1
 
 #### No real funds: the erc20 driver is told to skip allocation validation
 #### (YAGNA_DEV_SKIP_ALLOCATION_VALIDATION), so allocations validate as funded.
@@ -76,7 +72,7 @@ jobs:
       - name: Prepare provider
         run: |
           cd golem/provider_0
-          # faster offer propagation on a cold local net
+          # broadcast the offer more often than the default (4min)
           echo "MEAN_CYCLIC_BCAST_INTERVAL=10sec" >> .env
           cat .env
           golemsp setup --no-interactive
@@ -106,7 +102,6 @@ jobs:
       - name: Run transfer round-trip test
         run: |
           cd examples/transfertest
-          echo "YAGNA_SUBNET=public" > .env
           npm install --silent
           npm test
         env:

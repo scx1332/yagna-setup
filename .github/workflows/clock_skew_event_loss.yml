@@ -1,9 +1,7 @@
 name: Clock-skew event loss
 
-# Regression test for https://github.com/golemfactory/yagna/pull/3569.
-# Runs against the standard yagna release pinned in download_binaries.sh.
-# EXPECTED TO FAIL (red) until that release contains the fix - the red job
-# is the point: it tracks the bug until a fixed yagna is pinned.
+# Regression test for https://github.com/golemfactory/yagna/pull/3569, against
+# the yagna release pinned in download_binaries.sh (which contains the fix).
 
 on:
   push:
@@ -22,6 +20,10 @@ jobs:
     name: Clock-skew event loss
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    env:
+      # The nodes join the shared dev testnet (yagna's default net settings);
+      # a subnet of this job's own keeps other jobs' nodes from matching.
+      YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

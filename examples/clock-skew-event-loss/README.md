@@ -13,8 +13,10 @@ Observed in the field on a provider processing bursts of short agreements: a
 
 ## What the test does
 
-1. Starts a private `ya-sb-router`, a provider (daemon + `ya-provider`) and a
-   requestor, all local, using the release binaries from `golem/downloaded`.
+1. Starts a provider (daemon + `ya-provider`) and a requestor, using the
+   release binaries from `golem/downloaded`. They join the network with
+   yagna's default net settings (the p2p dev testnet) in a random subnet of
+   their own (`YAGNA_SUBNET` overrides it).
 2. A golem-js driver runs 8 short task cycles (one agreement + one activity +
    two commands each).
 3. After cycle 3 the driver injects one `DestroyActivity` event row stamped
@@ -44,14 +46,14 @@ cd examples/clock-skew-event-loss
 Exit codes: `0` pass (fixed yagna), `1` bug reproduced, `3` inconclusive
 (environment problem — inspect `run/`), `2` missing prerequisite.
 
-**This test is expected to FAIL (exit 1)** until the yagna release pinned in
-`download_binaries.sh` contains the fix.
+yagna 0.19.0 contains the fix, so the test passes (exit 0) with the release
+pinned in `download_binaries.sh`.
 
 Requires: node + npm, sqlite3, `/dev/kvm` access (vm runtime), internet
-access (task image registry). Ports 7011, 7540/7541, 7552/7553 must be free
-(override with `ROUTER_PORT`, or edit `env/*.env`).
+access (dev testnet, task image registry). Ports 7540/7541 and 7552/7553 must
+be free (or edit `env/*.env`).
 
-## Typical failing output
+## Typical failing output (yagna without the fix)
 
 ```
 activities in db               : 8

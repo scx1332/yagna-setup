@@ -34,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
+      # The nodes join the shared dev testnet (yagna's default net settings);
+      # a subnet of this job's own keeps other jobs' nodes from matching.
+      YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -49,18 +52,11 @@ jobs:
           sudo mv golem/downloaded/plugins /usr/lib/yagna/plugins
           sudo mv golem/downloaded/* /usr/bin/ 
 
-#### Central net router is responsible for local communication of the nodes
-
-      - name: Run central-net router
-        run: |
-          ya-sb-router -l tcp://127.0.0.1:5555&
-          echo CENTRAL_NET_HOST=127.0.0.1:5555 >> $GITHUB_ENV
-
 #### Script for preparing runtime (basic preparation)
 
       - name: Prepare runtime
         run: |
-          python advanced/prepare_runtime.py --mode central --payments full --num-providers ${{ matrix.number_of_providers }}
+          python advanced/prepare_runtime.py --num-providers ${{ matrix.number_of_providers }}
 
 #### Get funding by downloading private keys with assets ready to use
 
@@ -236,7 +232,7 @@ jobs:
         run: |
           # remove image cache from upload
           for i in $(seq 0 $((${{ matrix.number_of_providers }} - 1))); do
-            rm -r golem/provider_$i/providerdir/exe-unit/cache
+            rm -rf golem/provider_$i/providerdir/exe-unit/cache
           done  
           tar -cf data_${{ matrix.id }}.tar golem/requestor/yagnadir
 

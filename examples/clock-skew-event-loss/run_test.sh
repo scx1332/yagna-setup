@@ -17,14 +17,16 @@
 # would have written. On affected yagna versions the next cycle's
 # CreateActivity is stamped below the (now future) watermark and is lost.
 #
-# Exit code: 0 = no orphaned activities (fixed yagna), 1 = orphans (bug).
-# EXPECTED TO FAIL until the yagna release pinned by download_binaries.sh
-# contains the fix from https://github.com/golemfactory/yagna/pull/3569.
+# Exit code: 0 = no orphaned activities (fixed yagna), 1 = orphans (bug),
+# 3 = inconclusive.
+#
+# The nodes use yagna's default net settings (the p2p dev testnet) and a subnet
+# of their own, so that other nodes on that network never match.
 #
 # Prerequisites: ./download_binaries.sh was run (golem/downloaded), node+npm,
-# sqlite3, /dev/kvm access, internet (task image registry).
+# sqlite3, /dev/kvm access, internet (dev testnet, task image registry).
 #
-# Env overrides: BIN_DIR, ROUTER_PORT (default 7011), STEP (25), CYCLES (8),
+# Env overrides: BIN_DIR, YAGNA_SUBNET (random), STEP (25), CYCLES (8),
 # FLIP_AFTER (3).
 set -euo pipefail
 
@@ -32,13 +34,13 @@ TESTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SETUP="$(cd "$TESTDIR/../.." && pwd)"
 BIN_DIR="${BIN_DIR:-$SETUP/golem/downloaded}"
 PLUGINS="$BIN_DIR/plugins"
-ROUTER_PORT="${ROUTER_PORT:-7011}"
 STEP="${STEP:-25}"
 CYCLES="${CYCLES:-8}"
 FLIP_AFTER="${FLIP_AFTER:-3}"
 RUN="$TESTDIR/run"
+export YAGNA_SUBNET="${YAGNA_SUBNET:-clockskew-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')}"
 
-for b in yagna ya-provider ya-sb-router; do
+for b in yagna ya-provider; do
     [ -x "$BIN_DIR/$b" ] || { echo "missing $BIN_DIR/$b - run ./download_binaries.sh first"; exit 2; }
 done
 command -v sqlite3 >/dev/null || { echo "sqlite3 is required"; exit 2; }
@@ -57,9 +59,9 @@ mkdir -p "$RUN/provider/providerdir" "$RUN/requestor"
 cp "$TESTDIR/env/provider.env"  "$RUN/provider/.env"
 cp "$TESTDIR/env/requestor.env" "$RUN/requestor/.env"
 cp "$TESTDIR/env/presets.json" "$TESTDIR/env/globals.json" "$RUN/provider/providerdir/"
-sed -i "s|^CENTRAL_NET_HOST=.*|CENTRAL_NET_HOST=127.0.0.1:$ROUTER_PORT|" \
-    "$RUN/provider/.env" "$RUN/requestor/.env"
+echo "SUBNET=$YAGNA_SUBNET" >> "$RUN/provider/.env"
 echo "EXE_UNIT_PATH=$PLUGINS/ya-*.json" >> "$RUN/provider/.env"
+echo "    subnet $YAGNA_SUBNET"
 
 PIDS=()
 cleanup() {
@@ -76,16 +78,6 @@ wait_api() { # url name
     done
     echo "    $2 API did not come up"; return 1
 }
-
-echo "==> starting ya-sb-router :$ROUTER_PORT"
-"$BIN_DIR/ya-sb-router" -l "tcp://127.0.0.1:$ROUTER_PORT" > "$RUN/router.log" 2>&1 &
-PIDS+=($!)
-# The daemons' central-net client must not race the router's socket: a missed
-# initial connect leaves market broadcasts silently dead on slow CI runners.
-for _ in $(seq 1 30); do
-    (exec 3<>"/dev/tcp/127.0.0.1/$ROUTER_PORT") 2>/dev/null && { exec 3>&- 2>/dev/null; echo "    router accepting connections"; break; }
-    sleep 1
-done
 
 echo "==> starting provider yagna daemon"
 (
@@ -172,7 +164,7 @@ if [ "$ORPHANS" -eq 0 ] && [ "$TOTAL" -ge "$CYCLES" ]; then
     exit 0
 elif [ "$ORPHANS" -gt 0 ]; then
     echo ">>> FAIL: $ORPHANS activities orphaned in state New - CreateActivity events lost behind the timestamp watermark."
-    echo ">>> This is the bug fixed by https://github.com/golemfactory/yagna/pull/3569 (expected failure until the pinned yagna release contains it)."
+    echo ">>> This is the bug fixed by https://github.com/golemfactory/yagna/pull/3569."
     exit 1
 else
     echo ">>> INCONCLUSIVE: only $TOTAL activities were created (expected >= $CYCLES). Check $RUN logs."

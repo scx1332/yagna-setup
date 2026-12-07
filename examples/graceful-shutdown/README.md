@@ -19,9 +19,11 @@ Checks 5 and 6 need `PROVIDER_RUN_DIR` set (the workflow does).
 
 ## Running it
 
-The test drives an already running local setup - `ya-sb-router`, a requestor
-yagna and a provider node (yagna + ya-provider), same as the other examples.
-See `.github/workflows/graceful_shutdown.yml` for the full provisioning.
+The test drives an already running local setup - a requestor yagna and a
+provider node (yagna + ya-provider), same as the other examples. See
+`.github/workflows/graceful_shutdown.yml` for the full provisioning. Export the
+providers' `YAGNA_SUBNET` before running it; the shutdown-notice part uses the
+subnet `$YAGNA_SUBNET-notice`.
 
 ```bash
 examples/graceful-shutdown/run_test.sh
@@ -44,8 +46,5 @@ Useful knobs (all optional):
 | `PROVIDER_API_URL` | `http://127.0.0.1:7541` | REST API of the node being stopped |
 | `PROVIDER_RUN_DIR` | *(empty)* | directory with the provider `.env`; set it to enable the restart check |
 
-The workflow defaults to `pre-rel-v0.18.1-dev.1` from `golemfactory/yagna`.
-Use the `yagna_tag` workflow input to test another release. Provider and requestor
-binaries are installed together through `download_binaries.sh`.
-
-Bundles are downloaded directly from public GitHub releases without authentication.
+The workflow tests the release pinned in `download_binaries.sh`; the
+`yagna_tag` workflow input selects another one.
