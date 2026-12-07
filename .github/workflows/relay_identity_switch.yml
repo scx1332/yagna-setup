@@ -1,0 +1,60 @@
+name: Relay identity switch
+
+# Runs on every push to main and stays red until the bug is fixed.
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+    inputs:
+      yagna_tag:
+        description: 'tag of the golemfactory/yagna (pre-)release to test'
+        required: false
+        default: 'pre-rel-v0.18.2-rc4'
+      relay_ref:
+        description: 'golemfactory/ya-relay ref used to build the relay server'
+        required: false
+        default: 'main'
+
+jobs:
+  run_test:
+    name: ${{ matrix.route }} route
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [relayed, p2p]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+#### The relay server is built from source, because main is ahead of its last release.
+
+      - name: Build relay server
+        env:
+          RELAY_REF: ${{ github.event.inputs.relay_ref || 'main' }}
+        run: |
+          curl -fsSLo protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v24.4/protoc-24.4-linux-x86_64.zip
+          unzip -q protoc.zip -d "$RUNNER_TEMP/protoc"
+          git clone https://github.com/golemfactory/ya-relay.git "$RUNNER_TEMP/ya-relay"
+          cd "$RUNNER_TEMP/ya-relay"
+          git checkout "$RELAY_REF"
+          PROTOC="$RUNNER_TEMP/protoc/bin/protoc" cargo build --release -p ya-relay-server
+          echo "RELAY_BIN=$RUNNER_TEMP/ya-relay/target/release/ya-relay-server" >> "$GITHUB_ENV"
+
+      - name: Run test
+        env:
+          YAGNA_TAG: ${{ github.event.inputs.yagna_tag || 'pre-rel-v0.18.2-rc4' }}
+          ROUTE: ${{ matrix.route }}
+        run: examples/relay-identity-switch/run_test.sh
+
+      - name: Pack logs
+        if: always()
+        run: tar --zstd -cf relay_identity_switch_${{ matrix.route }}_logs.tar.zst golem/relay-identity-switch
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: relay_identity_switch_${{ matrix.route }}_logs.tar.zst
+          path: relay_identity_switch_${{ matrix.route }}_logs.tar.zst

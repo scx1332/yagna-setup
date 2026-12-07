@@ -1,0 +1,93 @@
+name: Provision account
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+    inputs:
+      empty:
+        description: 'Empty option'
+        required: false
+        default: 'Not used'
+
+jobs:
+  provision-account:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: 0
+
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check how many accounts are provisioned
+        id: check_count # Create an ID for the step so we can refer to its output
+        run: |
+          COUNT=$(curl -sSL -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" https://polygongas.org/keys/count/unused_accounts)
+          echo "Provisioned accounts count: $COUNT"
+          if [ "$COUNT" -gt 400 ]; then
+            echo "Too many accounts provisioned ($COUNT). Skipping remaining steps."
+            echo "should_continue=false" >> $GITHUB_ENV
+          else
+            echo "should_continue=true" >> $GITHUB_ENV
+          fi
+
+      - name: Prepare funding
+        if: env.should_continue == 'true'
+        run: |
+          wget https://github.com/golemfactory/erc20_payment_lib/releases/download/v0.5.1/erc20_processor-linux-x86_64.tar.xz
+          tar -xf erc20_processor-linux-x86_64.tar.xz
+          sudo cp erc20_processor /usr/bin/erc20_processor
+          erc20_processor --version
+          curl --fail --silent --show-error --location \
+            https://raw.githubusercontent.com/golemfactory/erc20_payment_lib/v0.5.1/crates/erc20_payment_lib/config-payments.toml \
+            -o config-payments.toml
+          python advanced/configure_hoodi_rpc.py config-payments.toml
+
+      - name: Give back up to 10 ethereum from used accounts
+        continue-on-error: true
+        run: |
+          set -x
+          for i in {1..10}; do
+            mkdir -p back_$i && cd back_$i
+            cp ../config-payments.toml .
+            curl -sSL -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" https://polygongas.org/keys/get/used_accounts > used_private_key.key
+            echo "Used keys left $(curl -sSL -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" https://polygongas.org/keys/count/unused_accounts)"
+            # Check if the downloaded key is a valid private key
+            grep -qE '^[a-fA-F0-9]{64}$' used_private_key.key || { echo "Error: File contents do not match expected format: $(cat downloaded_private_key_1.key)"; exit 1; }
+            echo "ETH_PRIVATE_KEYS=$(cat used_private_key.key)" >> .env
+            erc20_processor transfer --recipient 0x5b984629E2Cc7570cBa7dD745b83c3dD23Ba6d0f --token eth --all
+            erc20_processor run
+            cd ..
+          done
+
+      - name: Provision 10 ethereum accounts
+        if: env.should_continue == 'true'
+        run: |
+          for i in {1..10}; do
+            mkdir -p funding_$i && cd funding_$i
+            cp ../config-payments.toml .
+          
+            erc20_processor generate-key -n 1 > .env
+            erc20_processor get-dev-eth
+            erc20_processor mint-test-tokens
+            erc20_processor run
+            erc20_processor transfer --recipient 0x5b984629E2Cc7570cBa7dD745b83c3dD23Ba6d0f --token glm --amount 900
+            erc20_processor run
+            erc20_processor balance
+          
+            # Extract the private key
+            ETH_PRIVATE_KEY=$(cat .env | grep ETH_PRIVATE_KEY_0 | sed "s/#\s//g" | sed "s/ETH_PRIVATE_KEY_0:\s//g")
+          
+            # Upload the account to the server
+            curl -sSL -X POST -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" -d $ETH_PRIVATE_KEY https://polygongas.org/keys/add/unused_accounts
+          
+            cd ..
+          done
+      
