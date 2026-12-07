@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
+# Installs the yagna release under test and the VM runtime into golem/downloaded.
+#
+# YAGNA_TAG is the one place that selects the yagna release; workflows and test
+# scripts take it from here unless it is set in the environment.
 set -euo pipefail
+
+YAGNA_REPO="${YAGNA_REPO:-scx1332/yagna-dev}"
+YAGNA_TAG="${YAGNA_TAG:-pre-rel-v0.19.0-p2p3}"
+RUNTIME_VM_TAG="${RUNTIME_VM_TAG:-v0.5.3}"
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+rm -rf golem/downloaded
 mkdir -p golem/downloaded
 cd golem/downloaded
-YAGNA_TAG="${YAGNA_TAG:-pre-rel-v0.18.1-dev.1}"
+
+echo "yagna $YAGNA_TAG from $YAGNA_REPO, ya-runtime-vm $RUNTIME_VM_TAG"
 
 for component in provider requestor; do
     bundle="golem-${component}-linux-${YAGNA_TAG}"
-    wget -qO- "https://github.com/golemfactory/yagna/releases/download/$YAGNA_TAG/$bundle.tar.gz" | tar -xz
+    curl -fsSL "https://github.com/$YAGNA_REPO/releases/download/$YAGNA_TAG/$bundle.tar.gz" | tar -xz
     cp -a "$bundle/." .
     rm -r "$bundle"
 done
 
-wget -qO- https://github.com/golemfactory/ya-runtime-vm/releases/download/v0.5.3/ya-runtime-vm-linux-v0.5.3.tar.gz | tar -xvz
-mv ya-runtime-vm-linux-v0.5.3/* plugins/
-rm ya-runtime-vm-linux-v0.5.3 -r
+runtime="ya-runtime-vm-linux-$RUNTIME_VM_TAG"
+curl -fsSL "https://github.com/golemfactory/ya-runtime-vm/releases/download/$RUNTIME_VM_TAG/$runtime.tar.gz" | tar -xz
+mv "$runtime"/* plugins/
+rm -r "$runtime"
 
-wget -qO- https://github.com/golemfactory/ya-service-bus/releases/download/v0.7.4/ya-sb-router-linux-v0.7.4.tar.gz | tar -xvz
-mv ya-sb-router-linux-v0.7.4/* .
-rm ya-sb-router-linux-v0.7.4 -r
+./yagna --version
