@@ -52,4 +52,4 @@ to `golem/relay-identity-switch/<scenario>/`.
 | `switch-crash` | new default, then `kill -9` and restart |
 | `switch-peer-restart` | new default, restart switcher, then restart peer |
 
-With `pre-rel-v0.19.0-p2p3` every scenario passes on both routes.
+With `pre-rel-v0.19.0-p2p4` every scenario passes on both routes.
