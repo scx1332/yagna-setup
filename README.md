@@ -83,17 +83,24 @@ cd golem/provider_0
 golemsp setup --no-interactive
 ya-provider preset update --no-interactive --name=vm --price="cpu=0.016" --price="duration=1.111"
 yagna service run >yagna.log 2>&1 &
-sleep 10
+../../advanced/wait_for_yagna.sh
 ya-provider run >provider.log 2>&1 &
 cd ../..
 
 cd examples/transfertest
 npm install
 YAGNA_APPKEY=66iiOdkvV29 GSB_URL=tcp://127.0.0.1:7464 npm test
+cd ../..
+
+kill "$(cat golem/provider_0/providerdir/ya-provider.pid)"
+(cd golem/provider_0 && ../../advanced/stop_yagna.sh)
+(cd golem/requestor && ../../advanced/stop_yagna.sh)
 ```
 
 The other workflows follow the same pattern. Each node reads the `.env` of the
-directory it runs in; stop one with `yagna service shutdown` from there.
+directory it runs in. `advanced/wait_for_yagna.sh` waits there until the
+daemon's API answers; `advanced/stop_yagna.sh` stops the daemon and waits for
+it to exit, so it withdraws its record from the directory.
 `examples/clock-skew-event-loss/run_test.sh` and
 `examples/relay-identity-switch/run_test.sh` start their own nodes; see the
 README next to each. `./cleanup.sh` removes `golem/`.

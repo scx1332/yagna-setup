@@ -24,6 +24,9 @@ set -uo pipefail
 
 cd "$(dirname "$0")"
 
+# Waits for the REST API of the node in the current directory (or YAGNA_API_URL).
+WAIT_FOR_YAGNA="$PWD/../../advanced/wait_for_yagna.sh"
+
 PROVIDER_DATA_DIR="${PROVIDER_DATA_DIR:-$HOME/.local/share/ya-provider}"
 YAGNA_DATA_DIR="${YAGNA_DATA_DIR:-$HOME/.local/share/yagna}"
 SHUTDOWN_FILE="$PROVIDER_DATA_DIR/shutdown-status.json"
@@ -98,21 +101,6 @@ wait_for_file() {
 read_pid() {
     local file="$1"
     [ -f "$file" ] && cat "$file"
-}
-
-# A fresh daemon can take a while to open its API (migrations, identity);
-# a fixed sleep is not reliable, so poll authenticated endpoints. /me answers
-# early in startup; the market REST scope binds later (after the net
-# connects), so require both before declaring the daemon ready.
-wait_api() {
-    local url="$1" key="$2" timeout="${3:-120}" waited=0
-    while ! curl -sf -H "Authorization: Bearer $key" "$url/me" >/dev/null 2>&1 ||
-        ! curl -sf -H "Authorization: Bearer $key" "$url/market-api/v1/agreements" >/dev/null 2>&1; do
-        [ "$waited" -ge "$timeout" ] && return 1
-        sleep 2
-        waited=$((waited + 2))
-    done
-    return 0
 }
 
 info "installing test dependencies"
@@ -276,7 +264,11 @@ if [ -n "$PROVIDER_RUN_DIR" ]; then
         cd "$PROVIDER_RUN_DIR" || exit 1
         export YAGNA_APPKEY="$PROVIDER_APPKEY" YAGNA_API_URL="$PROVIDER_API_URL"
         yagna service run >"$log_dir/restart_yagna.log" 2>&1 &
-        sleep "${RESTART_YAGNA_WAIT:-25}"
+        "$WAIT_FOR_YAGNA" 120 || {
+            echo "provider daemon API did not come up"
+            tail -20 "$log_dir/restart_yagna.log"
+            exit 1
+        }
         ya-provider run >"$log_dir/restart_provider.log" 2>&1 &
         sleep "${RESTART_PROVIDER_WAIT:-30}"
     )
@@ -325,7 +317,7 @@ if [ -n "$PROVIDER_RUN_DIR" ]; then
         export YAGNA_APPKEY="$PROVIDER_APPKEY" YAGNA_API_URL="$PROVIDER_API_URL"
         export SUBNET="$NOTICE_SUBNET"
         yagna service run >"$log_dir/notice_yagna.log" 2>&1 &
-        wait_api "$PROVIDER_API_URL" "$PROVIDER_APPKEY" 120 || {
+        "$WAIT_FOR_YAGNA" 120 || {
             echo "provider daemon API did not come up"
             tail -20 "$log_dir/notice_yagna.log"
             exit 1

@@ -67,7 +67,7 @@ jobs:
         run: |
           cd golem/requestor
           yagna service run&
-          sleep 6
+          ../../advanced/wait_for_yagna.sh
           yagna app-key list
 
 #### Provisioning provider (presets + pricing), mirroring the debit note test
@@ -91,7 +91,7 @@ jobs:
           cd golem/provider_0
           golemsp setup --no-interactive
           yagna service run&
-          sleep 8
+          ../../advanced/wait_for_yagna.sh
           ya-provider run&
           # give the provider time to subscribe and broadcast its offer
           # before the requestor starts looking for it
@@ -119,13 +119,13 @@ jobs:
         if: always()
         run: |
           cd golem/requestor
-          yagna service shutdown || true
+          ../../advanced/stop_yagna.sh
 
       - name: Stop provider
         if: always()
         run: |
           cd golem/provider_0
-          yagna service shutdown || true
+          ../../advanced/stop_yagna.sh
 
 #### Pack and upload logs
 

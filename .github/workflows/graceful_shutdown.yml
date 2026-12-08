@@ -64,7 +64,7 @@ jobs:
         run: |
           cd golem/requestor
           yagna service run&
-          sleep 8
+          ../../advanced/wait_for_yagna.sh
           yagna app-key list
 
 #### `golemsp stop` reads the pid files from the default data directories
@@ -89,7 +89,7 @@ jobs:
           sudo chown $USER /dev/kvm
           cd golem/provider_0
           yagna service run&
-          sleep 8
+          ../../advanced/wait_for_yagna.sh
           ya-provider run&
           # give the provider time to subscribe and broadcast its offer
           sleep 30
@@ -114,10 +114,12 @@ jobs:
       - name: Stop services
         if: always()
         run: |
-          # best effort: the run may have failed before anything was provisioned
+          # ya-provider is normally stopped by the test already
           golemsp stop || true
-          (cd golem/provider_0 && yagna service shutdown) || true
-          (cd golem/requestor && yagna service shutdown) || true
+          status=0
+          (cd golem/provider_0 && ../../advanced/stop_yagna.sh) || status=1
+          (cd golem/requestor && ../../advanced/stop_yagna.sh) || status=1
+          exit $status
 
       - name: Prepare logs
         if: always()

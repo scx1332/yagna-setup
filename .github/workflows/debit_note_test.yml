@@ -78,7 +78,7 @@ jobs:
         run: |
           cd golem/requestor
           yagna service run&
-          sleep 4
+          ../../advanced/wait_for_yagna.sh
           yagna id create --password= --from-private-key=$(cat ../../downloaded_private_key_0.key) identity0
           yagna app-key create --id identity0 dev_req | sed 's/^/\YAGNA_REQUESTOR_APPKEY=/' >> $GITHUB_ENV
           echo YAGNA_ACCOUNT_0=$(yagna id show identity0 | grep -oP '(?<=nodeId: )[^\s]+') >> $GITHUB_ENV
@@ -89,7 +89,7 @@ jobs:
           cd golem/requestor
           echo "YAGNA_AUTOCONF_ID_SECRET=$(cat ../../downloaded_private_key_0.key)" >> .env
           yagna service run&
-          sleep 4
+          ../../advanced/wait_for_yagna.sh
           yagna app-key create dev_req | sed 's/^/\YAGNA_REQUESTOR_APPKEY=/' >> $GITHUB_ENV
           echo YAGNA_ACCOUNT_0=$(yagna id show | grep -oP '(?<=nodeId: )[^\s]+') >> $GITHUB_ENV
 
@@ -97,10 +97,9 @@ jobs:
         if: matrix.restart
         run: |
           cd golem/requestor
-          yagna service shutdown
-          sleep 4
+          ../../advanced/stop_yagna.sh
           yagna service run&
-          sleep 4
+          ../../advanced/wait_for_yagna.sh
 
       - name: Set payment interval
         run: |
@@ -132,7 +131,7 @@ jobs:
             cat .env
             golemsp setup --no-interactive
             yagna service run&
-            sleep 6
+            ../../advanced/wait_for_yagna.sh
             ya-provider run&
             sleep 4
             env > yagnadir/env.log
@@ -164,17 +163,16 @@ jobs:
         if: always()
         run: |
           cd golem/requestor
-          yagna service shutdown
+          ../../advanced/stop_yagna.sh
 
       - name: Stop providers
         if: always()
         run: |
           for i in $(seq 0 $((${{ matrix.number_of_providers }} - 1))); do
             cd golem/provider_$i
-            yagna service shutdown
+            ../../advanced/stop_yagna.sh
             cd ../..
           done
-          sleep 5
 
 #### Report analysis of entities
 

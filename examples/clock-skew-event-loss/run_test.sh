@@ -66,17 +66,20 @@ echo "    subnet $YAGNA_SUBNET"
 PIDS=()
 cleanup() {
     for pid in "${PIDS[@]:-}"; do kill "$pid" 2>/dev/null || true; done
-    sleep 2
+    # On SIGTERM yagna withdraws its record from the directory; let it exit.
+    for _ in $(seq 1 30); do
+        running=0
+        for pid in "${PIDS[@]:-}"; do kill -0 "$pid" 2>/dev/null && running=1; done
+        [ "$running" -eq 0 ] && break
+        sleep 1
+    done
     for pid in "${PIDS[@]:-}"; do kill -9 "$pid" 2>/dev/null || true; done
 }
 trap cleanup EXIT
 
-wait_api() { # url name
-    for _ in $(seq 1 90); do
-        curl -sf "$1/version/get" >/dev/null 2>&1 && { echo "    $2 API ready"; return 0; }
-        sleep 1
-    done
-    echo "    $2 API did not come up"; return 1
+wait_api() { # node dir
+    (cd "$1" && "$SETUP/advanced/wait_for_yagna.sh" 90) ||
+        { echo ">>> INCONCLUSIVE: the yagna daemon in $1 did not start."; exit 3; }
 }
 
 echo "==> starting provider yagna daemon"
@@ -86,7 +89,7 @@ echo "==> starting provider yagna daemon"
     echo $! > yagna.pid
 )
 PIDS+=("$(cat "$RUN/provider/yagna.pid")")
-wait_api "http://127.0.0.1:7541" "provider"
+wait_api "$RUN/provider"
 
 echo "==> starting ya-provider agent (real clock)"
 (
@@ -103,7 +106,7 @@ echo "==> starting requestor yagna daemon (real clock)"
     echo $! > yagna.pid
 )
 PIDS+=("$(cat "$RUN/requestor/yagna.pid")")
-wait_api "http://127.0.0.1:7553" "requestor"
+wait_api "$RUN/requestor"
 
 echo "==> waiting for provider offer subscription"
 SUBSCRIBED=0
