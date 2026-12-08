@@ -47,14 +47,19 @@ network: `YA_NET_RELAY_URLS`, `YA_NET_DIRECTORY_URLS`, `YA_NET_RELAY_CA` and
 
 Funded workflows take test accounts (private keys) from the key server and
 return them as used afterwards. Besides the dev testnet, the workflows depend
-on the Golem image registry (`registry.golem.network`, for the VM images), a
-Hoodi RPC and, for provisioning, the Golem Hoodi faucet. Repository secrets:
+on an image registry for the VM images, a Hoodi RPC and, for provisioning, the
+Golem Hoodi faucet. Repository secrets:
 
 * `PRIVATE_KEY_SERVER_KEY`: bearer key of the key server.
 * `HOODI_GETH_ADDR`: Hoodi RPC URL. The provisioning workflow also patches its
   payment config with it, because `erc20_processor` v0.5.1 does not support the
   Hoodi environment override. Logs are uploaded only after
   `advanced/redact_rpc_archive.py` has removed it from them.
+
+While `registry.golem.network` is down, the VM workflows set
+`GOLEM_REGISTRY_URL=https://polygongas.org/registry`, a stand-in serving
+`golem/alpine:latest` (from `examples/transfertest/image/Dockerfile`) and
+`golem/node:latest`; remove that `env` line to use the official registry again.
 
 ## Running locally
 
