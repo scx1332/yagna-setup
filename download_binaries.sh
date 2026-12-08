@@ -6,7 +6,7 @@
 set -euo pipefail
 
 YAGNA_REPO="${YAGNA_REPO:-scx1332/yagna-dev}"
-YAGNA_TAG="${YAGNA_TAG:-pre-rel-v0.19.0-p2p3}"
+YAGNA_TAG="${YAGNA_TAG:-pre-rel-v0.19.0-p2p4}"
 RUNTIME_VM_TAG="${RUNTIME_VM_TAG:-v0.5.3}"
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
