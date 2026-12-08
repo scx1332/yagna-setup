@@ -30,7 +30,7 @@ for (const m of ["started", "notice", "finished"]) {
 
 const IMAGE_HASH =
     process.env.IMAGE_HASH ||
-    "1cb8a95736cd4417bfe68e8d48849cf1341641c24dbd1d2b9823e8f9";
+    "bbeda53ac70424285a5e40329b87868ecfe80f1e85a93a05404a51ab";
 const WORK_ITEM_SEC = Number(process.env.WORK_ITEM_SEC || 15);
 const MAX_WORK_ITEMS = Number(process.env.MAX_WORK_ITEMS || 40);
 

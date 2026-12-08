@@ -60,7 +60,7 @@ async function oneCycle(i) {
         subnetTag: process.env.YAGNA_SUBNET || "public",
         package:
             process.env.IMAGE_HASH ||
-            "1cb8a95736cd4417bfe68e8d48849cf1341641c24dbd1d2b9823e8f9",
+            "bbeda53ac70424285a5e40329b87868ecfe80f1e85a93a05404a51ab",
         logger: pinoPrettyLogger({ level: "warn" }),
         yagnaOptions: {
             apiKey: process.env.YAGNA_APPKEY,
