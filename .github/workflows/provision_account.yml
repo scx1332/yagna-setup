@@ -53,7 +53,6 @@ jobs:
       - name: Give back up to 10 ethereum from used accounts
         continue-on-error: true
         run: |
-          set -x
           for i in {1..10}; do
             mkdir -p back_$i && cd back_$i
             cp ../config-payments.toml .
