@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       preset:
-        description: 'smoke: 1 round per configuration (a few minutes); measure: 7 rounds per configuration, 1000 calls, 256 MiB'
+        description: 'smoke: 1 round per configuration (a few minutes); measure: 7 rounds per configuration, 1000 calls, 256 MiB; stream: 15 rounds per configuration, the 256 MiB stream only'
         type: choice
-        options: [smoke, measure]
+        options: [smoke, measure, stream]
         default: smoke
       build:
         description: 'cargo profile: release-fast (optimized, no LTO) or dev-fast (unoptimized: shows that the parts work, not speed)'

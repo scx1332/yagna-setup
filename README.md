@@ -121,6 +121,7 @@ The other examples (`deposit-js`, `deposit-ts`, `jsexecutor`,
 default `golem-p2p`; input `build`, `release-fast` by default or `dev-fast`)
 and runs `examples/exeunit-endpoint/measure.py`: the requestor's calls to an
 ExeUnit on the old path against the direct path (`YA_EXEUNIT_ENDPOINT`), on
-one runner with a local relay and directory. Presets `smoke` (a few minutes)
-and `measure` (7 rounds per configuration). It uses no secrets, no test
+one runner with a local relay and directory. Presets `smoke` (a few minutes),
+`measure` (7 rounds per configuration) and `stream` (15 rounds per
+configuration of the streamed output alone). It uses no secrets, no test
 accounts and not the dev testnet; see `examples/exeunit-endpoint/README.md`.

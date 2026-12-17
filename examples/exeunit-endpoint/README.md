@@ -25,6 +25,7 @@ start.
 | streamed output | one command writes S MiB to stdout with stream capture; the harness reads it as server-sent events (`Accept: text/event-stream`): seconds from the first to the last output event, MiB/s |
 | CPU | CPU seconds (from `/proc/<pid>/stat`) during the stream of the requestor's yagna, the provider's yagna, the ExeUnit and the runtime (ya-runtime-vm and the VM), each on its own |
 | memory | resident memory of the ExeUnit and of the requestor's yagna, with the measured activity created and idle |
+| guest alone (control) | before the stream, the stream's command with its output to `/dev/null`, timed inside the guest: how fast this boot of the VM is by itself, with nothing crossing the runtime, the ExeUnit or the net |
 | endpoint setup, dial | from the logs: the ExeUnit's start to its endpoint registered (it has 5 s), and the activity created to the requestor connected to the ExeUnit |
 | wall time | of every phase |
 
@@ -107,13 +108,19 @@ go to `golem/exeunit-endpoint/out` (`--out`): `results.json`, `summary.md` and
 the logs of every round under `logs/`. `python3 measure.py --help` lists the
 other options. Needs Python 3.8 or newer (standard library only) and openssl.
 
-| preset | rounds per configuration | creations | GetExecBatchResults calls | small Execs | streamed |
-| --- | --- | --- | --- | --- | --- |
-| `smoke` | 1 | 3 | 100 | 5 | 8 MiB |
-| `measure` | 7 | 5 | 1000 | 20 | 256 MiB |
+| preset | rounds per configuration | creations | GetExecBatchResults calls | small Execs | streamed | guest alone |
+| --- | --- | --- | --- | --- | --- | --- |
+| `smoke` | 1 | 3 | 100 | 5 | 8 MiB | 8 MiB |
+| `measure` | 7 | 5 | 1000 | 20 | 256 MiB | – |
+| `stream` | 15 | – | – | – | 256 MiB | 256 MiB |
 
-`--rounds`, `--creations`, `--calls`, `--exec-trips` and `--stream-mib`
-override the preset. `--max-minutes` starts no round that would end after that
+`--rounds`, `--creations`, `--calls`, `--exec-trips`, `--stream-mib` and
+`--control-mib` override the preset. The `stream` preset is for the streamed
+output alone: its rate differs from one round to the next more than between
+the paths, so it takes more rounds. For every stream `results.json` also has
+the output received in each second (`mib_by_second`), the runtime's CPU time
+by thread (`runtime_threads`) and the whole machine's CPU time by kind, steal
+included (`machine`). `--max-minutes` starts no round that would end after that
 many minutes. The build profile is recorded; with a dev profile the summary
 says first that the figures come from an unoptimized build and show only that
 the parts work, not speed.

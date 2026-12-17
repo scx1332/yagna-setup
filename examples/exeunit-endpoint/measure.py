@@ -81,7 +81,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-HARNESS_VERSION = 1
+HARNESS_VERSION = 2
 
 PRESETS = {
     # Proves that every part runs: a few minutes even on a dev build.
@@ -91,6 +91,7 @@ PRESETS = {
         "calls": 100,
         "exec_trips": 5,
         "stream_mib": 8,
+        "control_mib": 8,
     },
     # The design values. 7 rounds of each configuration: about 2 minutes a
     # round on a GitHub runner (an estimate, see the README), under 40
@@ -101,6 +102,18 @@ PRESETS = {
         "calls": 1000,
         "exec_trips": 20,
         "stream_mib": 256,
+        "control_mib": 0,
+    },
+    # The streamed output alone, in more rounds: its rate differs from one
+    # round to the next more than between the paths. Before the stream the
+    # guest writes the same output to /dev/null (the control).
+    "stream": {
+        "rounds": 15,
+        "creations": 0,
+        "calls": 0,
+        "exec_trips": 0,
+        "stream_mib": 256,
+        "control_mib": 256,
     },
 }
 
@@ -292,6 +305,36 @@ def rss_kib(pid):
 def cpu_ticks(pid):
     st = proc_stat(pid)
     return st[2] if st else None
+
+
+def thread_ticks(pid):
+    """utime+stime ticks of every thread of a process: {tid: (comm, ticks)}."""
+    out = {}
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return out
+    for tid in tids:
+        try:
+            with open(f"/proc/{pid}/task/{tid}/stat", "rb") as f:
+                data = f.read().decode(errors="replace")
+        except OSError:
+            continue
+        lp, rp = data.find("("), data.rfind(")")
+        fields = data[rp + 2:].split()
+        out[int(tid)] = (data[lp + 1:rp], int(fields[11]) + int(fields[12]))
+    return out
+
+
+def host_cpu_ticks():
+    """The machine's CPU time by kind, from the first line of /proc/stat."""
+    try:
+        with open("/proc/stat") as f:
+            fields = f.readline().split()
+    except OSError:
+        return {}
+    names = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+    return dict(zip(names, map(int, fields[1:])))
 
 
 def _remote_tcp():
@@ -979,6 +1022,8 @@ class Round:
         return (time.monotonic() - t) * 1000
 
     def creations(self):
+        if self.args.creations == 0:
+            return
         with self.phase("creations"):
             created = []
             for _ in range(self.args.creations):
@@ -1056,6 +1101,28 @@ class Round:
             batch = self.exec(activity, [{"deploy": {}}, {"start": {}}])
             self.wait_batch(activity, batch, 1, self.args.deploy_timeout)
 
+        if self.args.exec_trips > 0:
+            self.exec_round_trips(activity)
+        if self.args.calls > 0:
+            self.get_round_trips(activity)
+        if self.args.control_mib > 0:
+            with self.phase("guest_control"):
+                self.guest_control(activity)
+
+        with self.phase("stream"):
+            self.stream(activity)
+
+        with self.phase("after_stream_memory"):
+            self.result["rss_after_stream_kib"] = {
+                "exeunit": rss_kib(self.exe_pid),
+                "requestor_yagna": rss_kib(self.procs["requestor_yagna"].pid),
+            }
+
+        with self.phase("measured_destroy"):
+            self.result["measured_destroy_ms"] = round(self.destroy_activity(activity), 1)
+        self.result["allowlisted_calls"] = dict(self.calls)
+
+    def exec_round_trips(self, activity):
         with self.phase("exec_round_trips"):
             trips = []
             script = [{"run": {"entry_point": "/bin/true", "args": []}}]
@@ -1064,6 +1131,7 @@ class Round:
                 small = self.exec(activity, script)
                 self.wait_batch(activity, small, 0, 60)
                 trips.append((time.monotonic() - t) * 1000)
+            self.small_batch = small
             self.result["exec_rtt_ms"] = {
                 "median": round(statistics.median(trips), 2),
                 "min": round(min(trips), 2),
@@ -1071,6 +1139,8 @@ class Round:
                 "n": len(trips),
             }
 
+    def get_round_trips(self, activity):
+        small = self.small_batch
         with self.phase("get_round_trips"):
             conn = self.req.connection(timeout=30)
             first = self.results(activity, small, conn=conn)
@@ -1093,18 +1163,50 @@ class Round:
                 "n": len(rtts),
             }
 
-        with self.phase("stream"):
-            self.stream(activity)
+    def stream_command(self, size):
+        lines = size // LINE_BYTES + 1
+        return f"seq -f '%012.0f {STREAM_TEXT.decode()}' 0 {lines - 1} | head -c {size}"
 
-        with self.phase("after_stream_memory"):
-            self.result["rss_after_stream_kib"] = {
-                "exeunit": rss_kib(self.exe_pid),
-                "requestor_yagna": rss_kib(self.procs["requestor_yagna"].pid),
-            }
-
-        with self.phase("measured_destroy"):
-            self.result["measured_destroy_ms"] = round(self.destroy_activity(activity), 1)
-        self.result["allowlisted_calls"] = dict(self.calls)
+    def guest_control(self, activity):
+        """The guest alone: the stream's command with its output to /dev/null,
+        timed inside the guest. Nothing of it crosses the runtime, the ExeUnit
+        or the net, so it shows how fast this boot of the VM is by itself."""
+        size = self.args.control_mib * 1024 * 1024
+        command = (
+            "cat /sys/devices/system/clocksource/clocksource0/current_clocksource; nproc; "
+            f"s=$(date +%s%N); {self.stream_command(size)} > /dev/null; e=$(date +%s%N); "
+            "echo $(( (e - s) / 1000000 )); sleep 1"
+        )
+        script = [{"run": {
+            "entry_point": "/bin/sh",
+            "args": ["-c", command],
+            "capture": {"stdout": {"atEnd": {"format": "str"}}},
+        }}]
+        pids, _ = self.stream_pids()
+        before = {p: cpu_ticks(p) for p in pids["runtime"]}
+        t = time.monotonic()
+        batch = self.exec(activity, script)
+        res = self.wait_batch(activity, batch, 0, 300)
+        wall = time.monotonic() - t
+        ticks = 0
+        for p, b in before.items():
+            a = cpu_ticks(p)
+            if a is not None and b is not None:
+                ticks += a - b
+        out = (res[-1].get("stdout") or "") if res else ""
+        words = out.split() if isinstance(out, str) else []
+        control = {
+            "mib": self.args.control_mib,
+            "guest_clocksource": words[0] if len(words) == 3 else None,
+            "guest_cpus": int(words[1]) if len(words) == 3 and words[1].isdigit() else None,
+            "guest_ms": int(words[2]) if len(words) == 3 and words[2].isdigit() else None,
+            # Exec to the finished result, with the command's last second of sleep.
+            "exec_to_finished_s": round(wall, 3),
+            "cpu_runtime_s": round(ticks / CLK_TCK, 2),
+        }
+        if control["guest_ms"]:
+            control["mib_per_s"] = round(self.args.control_mib / (control["guest_ms"] / 1000), 1)
+        self.result["guest_control"] = control
 
     def stream_pids(self):
         table = proc_table()
@@ -1120,8 +1222,7 @@ class Round:
 
     def stream(self, activity):
         size = self.args.stream_mib * 1024 * 1024
-        lines = size // LINE_BYTES + 1
-        command = f"seq -f '%012.0f {STREAM_TEXT.decode()}' 0 {lines - 1} | head -c {size}"
+        command = self.stream_command(size)
         if self.args.stream_exit_delay > 0:
             # ya-runtime-vm v0.5.x drops what is still in the process's
             # stdout pipe when the process exits (up to 64 KiB, the end of
@@ -1137,6 +1238,8 @@ class Round:
         }}]
         pids, names = self.stream_pids()
         before = {k: {p: cpu_ticks(p) for p in v} for k, v in pids.items()}
+        threads_before = {p: thread_ticks(p) for p in pids["runtime"]}
+        host_before = host_cpu_ticks()
         own_before = os.times()
         t_exec = time.monotonic()
         batch = self.exec(activity, script)
@@ -1150,7 +1253,7 @@ class Round:
         if resp.status != 200:
             raise RoundFailed(f"SSE: {resp.status} {resp.read()[:300]!r}")
         st = {"position": 0, "gaps": [], "stdout": 0, "stderr": 0, "events": 0, "first": None, "last": None, "finished": None,
-              "finished_at": None, "mismatch": None, "after_finished_bytes": 0, "after_finished_events": 0}
+              "finished_at": None, "mismatch": None, "after_finished_bytes": 0, "after_finished_events": 0, "by_second": []}
 
         def on_event(ev):
             st["events"] += 1
@@ -1162,6 +1265,10 @@ class Round:
                 if st["first"] is None:
                     st["first"] = now
                 st["last"] = now
+                second = int(now - st["first"])
+                while len(st["by_second"]) <= second:
+                    st["by_second"].append(0)
+                st["by_second"][second] += len(data)
                 if st["finished"] is not None:
                     st["after_finished_bytes"] += len(data)
                     st["after_finished_events"] += 1
@@ -1230,6 +1337,8 @@ class Round:
         stdout_bytes, stderr_bytes, events = st["stdout"], st["stderr"], st["events"]
         first_out, last_out, finished, mismatch = st["first"], st["last"], st["finished"], st["mismatch"]
         own_after = os.times()
+        host_after = host_cpu_ticks()
+        threads_after = {p: thread_ticks(p) for p in pids["runtime"]}
         after = {k: {p: cpu_ticks(p) for p in v} for k, v in pids.items()}
         cpu = {}
         for k, v in before.items():
@@ -1246,6 +1355,19 @@ class Round:
                 runtime_parts[names.get(p, str(p))] = round(
                     runtime_parts.get(names.get(p, str(p)), 0) + (a - b) / CLK_TCK, 2)
         cpu["runtime_parts"] = runtime_parts
+        # The runtime's CPU by thread, under "process/thread name": every
+        # thread that used any, the busiest first (the VM's virtual CPUs and
+        # its I/O threads apart).
+        by_thread = {}
+        for p, threads in threads_before.items():
+            for tid, (comm, b) in threads.items():
+                a = threads_after.get(p, {}).get(tid)
+                if a is not None and a[1] > b:
+                    by_thread.setdefault(f"{names.get(p, p)}/{comm}", []).append(a[1] - b)
+        cpu["runtime_threads"] = {k: [round(t / CLK_TCK, 2) for t in sorted(v, reverse=True)]
+                                  for k, v in sorted(by_thread.items())}
+        # The whole machine in the same time, steal included.
+        cpu["machine"] = {k: round((host_after.get(k, 0) - v) / CLK_TCK, 2) for k, v in host_before.items()}
         cpu["harness_sse_client"] = round(
             (own_after.user - own_before.user) + (own_after.system - own_before.system), 2)
         seconds = (last_out - first_out) if first_out is not None else None
@@ -1264,6 +1386,8 @@ class Round:
             # Exec to the later of the last output and the Finished event.
             "exec_to_end_s": round(max(x for x in (last_out, st["finished_at"], t_exec) if x) - t_exec, 3),
             "mib_per_s": round(stdout_bytes / (1 << 20) / seconds, 2) if seconds else None,
+            # Output received in each second after the first output event, MiB.
+            "mib_by_second": [round(b / (1 << 20), 2) for b in st["by_second"]],
             # Output that came after the command's Finished event: a client
             # that stops reading at Finished loses it.
             "stdout_bytes_after_finished": st["after_finished_bytes"],
@@ -1431,6 +1555,8 @@ METRICS = [
     ("exec_rtt_ms", "Small Exec to finished result, median, ms", lambda r: r["exec_rtt_ms"]["median"]),
     ("stream_mib_s", "Streamed output, MiB/s (first to last event)", lambda r: r["stream"]["mib_per_s"]),
     ("stream_s", "Streamed output, s (first to last event)", lambda r: r["stream"]["first_to_last_output_s"]),
+    ("control_mib_s", "Guest alone, the same output to /dev/null, MiB/s",
+     lambda r: r["guest_control"]["mib_per_s"]),
     ("stream_late_kib", "Streamed output after the Finished event, KiB",
      lambda r: r["stream"]["stdout_bytes_after_finished"] / 1024),
     ("cpu_requestor_yagna_s", "CPU during the stream, requestor yagna, s",
@@ -1484,6 +1610,9 @@ def markdown(report):
     lines.append(f"* {p['rounds']} round(s) per configuration, alternating; {p['creations']} creations, "
                  f"{p['calls']} GetExecBatchResults calls, {p['exec_trips']} small Execs, "
                  f"{p['stream_mib']} MiB streamed per round; all on 127.0.0.1, no traffic shaping")
+    if p.get("control_mib"):
+        lines.append(f"* control before each stream: the guest writes {p['control_mib']} MiB of the same output "
+                     f"to /dev/null, timed inside the guest")
     lines.append(f"* output capture format `{report['capture_format']}`: {report['capture_format_reason']}")
     lines.append(f"* rounds: {report['counts']['valid']} valid, {report['counts']['invalid']} invalid path, "
                  f"{report['counts']['failed']} failed; harness wall time {report['wall_s'] / 60:.1f} min")
@@ -1511,9 +1640,9 @@ def markdown(report):
     lines.append("")
     lines.append("### Every round")
     lines.append("")
-    lines.append("| # | config | path | create ms | GET µs p50 / p99 / max | Exec ms | stream MiB/s | "
-                 "CPU s req / prov / ExeUnit / runtime | RSS MiB ExeUnit / req | wall s |")
-    lines.append("|---|---|---|---|---|---|---|---|---|---|")
+    lines.append("| # | config | path | create ms | GET µs p50 / p99 / max | Exec ms | guest alone MiB/s | "
+                 "stream MiB/s | CPU s req / prov / ExeUnit / runtime | RSS MiB ExeUnit / req | wall s |")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for r in report["rounds"]:
         if r.get("failed"):
             status = "failed"
@@ -1528,7 +1657,8 @@ def markdown(report):
         lines.append(
             f"| {r['index']} | {r['config']} | {status} | {fmt((r.get('create_ms') or {}).get('median'))} | "
             f"{fmt(g.get('median'), 0)} / {fmt(g.get('p99'), 0)} / {fmt(g.get('max'), 0)} | "
-            f"{fmt((r.get('exec_rtt_ms') or {}).get('median'))} | {fmt(st.get('mib_per_s'))} | "
+            f"{fmt((r.get('exec_rtt_ms') or {}).get('median'))} | "
+            f"{fmt((r.get('guest_control') or {}).get('mib_per_s'))} | {fmt(st.get('mib_per_s'))} | "
             f"{fmt(cpu.get('requestor_yagna'), 2)} / {fmt(cpu.get('provider_yagna'), 2)} / "
             f"{fmt(cpu.get('exeunit'), 2)} / {fmt(cpu.get('runtime'), 2)} | "
             f"{fmt(rss.get('exeunit') / 1024 if rss.get('exeunit') else None)} / "
@@ -1607,6 +1737,8 @@ def parse_args(argv):
     ap.add_argument("--calls", type=int, help="GetExecBatchResults calls per round")
     ap.add_argument("--exec-trips", type=int, help="small Execs per round")
     ap.add_argument("--stream-mib", type=int, help="MiB of streamed output per round")
+    ap.add_argument("--control-mib", type=int,
+                    help="MiB the guest writes to /dev/null before the stream (0: no control)")
     ap.add_argument("--configs", default="old,direct", help="configurations, in the order they alternate")
     ap.add_argument("--bin-dir", required=True, help="directory with yagna, ya-provider and exe-unit")
     ap.add_argument("--build-profile", required=True, help="cargo profile of --bin-dir, recorded")
@@ -1638,6 +1770,11 @@ def parse_args(argv):
     for key, value in PRESETS[args.preset].items():
         if getattr(args, key) is None:
             setattr(args, key, value)
+    for key in PRESETS[args.preset]:
+        if getattr(args, key) < (1 if key in ("rounds", "stream_mib") else 0):
+            ap.error(f"--{key.replace('_', '-')} {getattr(args, key)}")
+    if args.calls > 0 and args.exec_trips == 0:
+        ap.error("--calls needs a small Exec to ask about: --exec-trips 1 or more")
     args.configs = [c.strip() for c in args.configs.split(",") if c.strip()]
     for c in args.configs:
         if c not in CONFIGS:
@@ -1684,7 +1821,7 @@ def main(argv):
         "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "preset": args.preset,
         "parameters": {k: getattr(args, k) for k in ("rounds", "creations", "calls", "exec_trips", "stream_mib",
-                                                    "configs", "idle_seconds", "payment_network",
+                                                    "control_mib", "configs", "idle_seconds", "payment_network",
                                                     "stream_exit_delay")},
         "yagna_commit": args.yagna_commit,
         "build_profile": profile,
