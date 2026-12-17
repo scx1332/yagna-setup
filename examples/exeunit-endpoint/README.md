@@ -49,12 +49,14 @@ other side:
 A direct round is valid if the ExeUnit dispatched every call (refused and
 failed 0) and the requestor's net sent every call it counted on the ExeUnit's
 connection (old path and fallback 0). The stream of a batch does not end at
-its last command's Finished event, so the client closes it there. That stream
-stays open on the ExeUnit until the activity ends; the requestor's net then
-counts it as failed, not as direct, so the requestor's expected figures are:
-direct = the calls besides the streams, failed = the streams. An old round is valid if no endpoint was set up: no requestor line
-about an ExeUnit link and the ExeUnit's `not used` line. A round whose path
-does not match its configuration is invalid and is not counted.
+its last command's Finished event, so the client closes it there. Such a
+stream ends without its last reply: the requestor's net abandons it once it
+sees that the client went away, and does not count it, or counts it as failed
+if it is still open when the activity ends. The requestor's expected figures
+are therefore: direct = the calls besides the streams, failed anywhere from 0
+to the streams. An old round is valid if no endpoint was set up: no requestor
+line about an ExeUnit link and the ExeUnit's `not used` line. A round whose
+path does not match its configuration is invalid and is not counted.
 
 ## Payments
 

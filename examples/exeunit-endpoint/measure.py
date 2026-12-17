@@ -1335,14 +1335,17 @@ class Round:
         the activity (none refused or failed), and the requestor's net sent
         every call on the ExeUnit's connection (none on the old path or in
         fallback). A stream the client closed after Finished (see stream())
-        stays open on the ExeUnit until the activity ends, when the
-        requestor's net counts it as failed: its expected figures are direct =
-        the calls besides the streams, failed = the streams.
+        ends without its last reply: the requestor's net abandons it once it
+        sees that the client went away (such a call is counted nowhere), or
+        counts it as failed if it is still open when the activity ends. The
+        requestor's expected figures are therefore direct = the calls besides
+        the streams, failed = anywhere from 0 to the streams (the range is
+        given as [min, max]).
         Old: no endpoint, no link, nothing served on an endpoint."""
         activity = self.result["activity_id"]
         expected = sum(self.calls.values())
         streams = self.calls["StreamExecBatchResults"]
-        expected_requestor = {"direct": expected - streams, "fallback": 0, "failed": streams, "old_path": 0}
+        expected_requestor = {"direct": expected - streams, "fallback": 0, "failed": [0, streams], "old_path": 0}
         requestor = self.procs["requestor_yagna"].text()
         exeunit = self.exeunit_logs(activity)
         proof = {
@@ -1377,7 +1380,8 @@ class Round:
             c, s = proof.get("requestor_counters"), proof.get("exeunit_stats")
             if c is None:
                 problems.append("the requestor logged no call counters for the activity")
-            elif c != expected_requestor:
+            elif ((c["direct"], c["fallback"], c["old_path"]) != (expected - streams, 0, 0)
+                  or not 0 <= c["failed"] <= streams):
                 problems.append(f"requestor counters {c}, expected {expected_requestor}")
             if s is None:
                 problems.append("the ExeUnit logged no endpoint call statistics")
@@ -1541,9 +1545,10 @@ def markdown(report):
     lines.append("")
     lines.append("Path proof of each round: the allowlisted calls the harness made on the measured activity; "
                  "the requestor's net counters when the activity's link ended (expected: direct = the calls "
-                 "besides the stream, failed = the stream, which the client closed after Finished and which "
-                 "stays open on the ExeUnit until the activity ends); the ExeUnit endpoint's statistics at its "
-                 "shutdown (expected: dispatched = all calls).")
+                 "besides the stream, failed 0 or 1: the client closed the stream after Finished, and the "
+                 "requestor's net either abandoned it, which is not counted, or counted it as failed when the "
+                 "activity ended); the ExeUnit endpoint's statistics at its shutdown (expected: dispatched = "
+                 "all calls, refused and failed 0).")
     lines.append("")
     for r in report["rounds"]:
         pp = r.get("path_proof")
