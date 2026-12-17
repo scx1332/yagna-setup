@@ -1,0 +1,225 @@
+name: ExeUnit endpoint measurement
+
+# yagna's ExeUnit endpoints (YA_EXEUNIT_ENDPOINT): the requestor's calls to an
+# ExeUnit on the old path (through the provider's yagna) against the direct
+# path, on one runner with a local relay and directory. Builds yagna,
+# ya-provider and exe-unit from scx1332/yagna-dev; uses no secrets, no funded
+# accounts and no shared network. See examples/exeunit-endpoint/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: 'smoke: 1 round per configuration (a few minutes); measure: 7 rounds per configuration, 1000 calls, 256 MiB'
+        type: choice
+        options: [smoke, measure]
+        default: smoke
+      build:
+        description: 'cargo profile: release-fast (optimized, no LTO) or dev-fast (unoptimized: shows that the parts work, not speed)'
+        type: choice
+        options: [release-fast, dev-fast]
+        default: release-fast
+      yagna_ref:
+        description: 'branch, tag or commit of scx1332/yagna-dev'
+        required: true
+        default: golem-p2p
+      rounds:
+        description: 'rounds per configuration (empty: the preset''s)'
+        required: false
+        default: ''
+      calls:
+        description: 'GetExecBatchResults calls per round (empty: the preset''s)'
+        required: false
+        default: ''
+      stream_mib:
+        description: 'MiB of streamed output per round (empty: the preset''s)'
+        required: false
+        default: ''
+      runtime_vm_tag:
+        description: 'ya-runtime-vm release'
+        required: true
+        default: v0.5.3
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exeunit-endpoint-measure
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: ${{ inputs.preset }} (${{ inputs.build }})
+    timeout-minutes: 150
+    runs-on: ubuntu-latest
+    env:
+      BUILD: ${{ inputs.build }}
+      PRESET: ${{ inputs.preset }}
+      ROUNDS: ${{ inputs.rounds }}
+      CALLS: ${{ inputs.calls }}
+      STREAM_MIB: ${{ inputs.stream_mib }}
+      RUNTIME_VM_TAG: ${{ inputs.runtime_vm_tag }}
+      # The task image (alpine with coreutils, as examples/transfertest uses).
+      IMAGE_HASH: bbeda53ac70424285a5e40329b87868ecfe80f1e85a93a05404a51ab
+      # VM images come from a stand-in registry while registry.golem.network
+      # is down; drop this line to use the official registry again.
+      GOLEM_REGISTRY_URL: https://polygongas.org/registry
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out yagna
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scx1332/yagna-dev
+          ref: ${{ inputs.yagna_ref }}
+          path: yagna-dev
+          persist-credentials: false
+
+      - name: Versions
+        id: v
+        run: |
+          set -euo pipefail
+          for n in "$ROUNDS" "$CALLS" "$STREAM_MIB"; do
+            [[ -z $n || $n =~ ^[1-9][0-9]{0,4}$ ]] || { echo "not a count: $n"; exit 1; }
+          done
+          [[ $RUNTIME_VM_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $RUNTIME_VM_TAG"; exit 1; }
+          # The tool versions of yagna's own CI (its mise.toml).
+          rust=$(sed -n 's/^rust = { version = "\([0-9.]*\)".*/\1/p' yagna-dev/mise.toml)
+          protoc=$(sed -n 's/^protoc = "\([0-9.]*\)"$/\1/p' yagna-dev/mise.toml)
+          [[ -n $rust && -n $protoc ]] || { echo "no rust or protoc version in yagna-dev/mise.toml"; exit 1; }
+          revs=$(examples/exeunit-endpoint/p2p_tools.sh revs yagna-dev)
+          {
+            echo "yagna_commit=$(git -C yagna-dev rev-parse HEAD)"
+            echo "rust=$rust"
+            echo "protoc=$protoc"
+            echo "$revs"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      # The same yagna commit, profile and toolchain is never built twice.
+      # The caches are saved right after they are filled, so that a failed
+      # measurement does not lose them.
+      - name: Cached yagna binaries
+        id: yagna-bin
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/bin
+          key: exeunit-endpoint-yagna-${{ inputs.build }}-${{ steps.v.outputs.yagna_commit }}-rust-${{ steps.v.outputs.rust }}
+
+      - name: Install Rust and protoc
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        env:
+          RUST: ${{ steps.v.outputs.rust }}
+          PROTOC_VERSION: ${{ steps.v.outputs.protoc }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+
+      # Dependencies, per profile: a new yagna commit rebuilds yagna's own
+      # crates only.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        with:
+          workspaces: yagna-dev
+          prefix-key: exeunit-endpoint-v1
+          key: ${{ inputs.build }}
+          cache-on-failure: true
+
+      - name: Build yagna, ya-provider and exe-unit
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        working-directory: yagna-dev
+        run: |
+          set -euo pipefail
+          # One invocation: the dependencies are built once for all three.
+          time cargo build --locked --profile "$BUILD" -p yagna -p ya-provider -p ya-exe-unit
+          mkdir -p ../golem/exeunit-endpoint/bin
+          cp "target/$BUILD/yagna" "target/$BUILD/ya-provider" "target/$BUILD/exe-unit" ../golem/exeunit-endpoint/bin/
+
+      - name: Save yagna binaries
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/bin
+          key: ${{ steps.yagna-bin.outputs.cache-primary-key }}
+
+      - name: Cached relay and directory
+        id: p2p-bin
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/p2p-bin
+          key: exeunit-endpoint-p2p-${{ steps.v.outputs.golem_p2p_rev }}-${{ steps.v.outputs.iroh_rev }}
+
+      - name: Relay and directory
+        if: steps.p2p-bin.outputs.cache-hit != 'true'
+        run: examples/exeunit-endpoint/p2p_tools.sh get yagna-dev golem/exeunit-endpoint/p2p-bin
+
+      - name: Save relay and directory
+        if: steps.p2p-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/p2p-bin
+          key: ${{ steps.p2p-bin.outputs.cache-primary-key }}
+
+      - name: Cached VM runtime and task image
+        id: vm-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/cache
+          key: exeunit-endpoint-vm-${{ inputs.runtime_vm_tag }}-${{ env.IMAGE_HASH }}
+
+      - name: KVM access
+        run: sudo chown "$USER" /dev/kvm
+
+      - name: Measure
+        env:
+          YAGNA_COMMIT: ${{ steps.v.outputs.yagna_commit }}
+        run: |
+          set -euo pipefail
+          args=()
+          [[ -z $ROUNDS ]] || args+=(--rounds "$ROUNDS")
+          [[ -z $CALLS ]] || args+=(--calls "$CALLS")
+          [[ -z $STREAM_MIB ]] || args+=(--stream-mib "$STREAM_MIB")
+          python3 examples/exeunit-endpoint/measure.py \
+            --preset "$PRESET" "${args[@]}" \
+            --bin-dir golem/exeunit-endpoint/bin \
+            --build-profile "$BUILD" \
+            --yagna-commit "$YAGNA_COMMIT" \
+            --relay-bin golem/exeunit-endpoint/p2p-bin/iroh-relay \
+            --directory-bin golem/exeunit-endpoint/p2p-bin/golem-p2p \
+            --runtime-version "$RUNTIME_VM_TAG" \
+            --image-hash "$IMAGE_HASH" \
+            --cache-dir golem/exeunit-endpoint/cache \
+            --work-dir golem/exeunit-endpoint/work \
+            --out golem/exeunit-endpoint/out \
+            --max-minutes 100
+
+      - name: Save VM runtime and task image
+        if: always() && steps.vm-cache.outputs.cache-hit != 'true' && hashFiles('golem/exeunit-endpoint/cache/*.gvmi') != ''
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/cache
+          key: ${{ steps.vm-cache.outputs.cache-primary-key }}
+
+      - name: Summary
+        if: always()
+        run: |
+          if [[ -f golem/exeunit-endpoint/out/summary.md ]]; then
+            cat golem/exeunit-endpoint/out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Pack results
+        if: always()
+        run: tar --zstd -cf exeunit_endpoint_results.tar.zst -C golem/exeunit-endpoint out
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: exeunit_endpoint_${{ inputs.preset }}_${{ inputs.build }}_results
+          path: exeunit_endpoint_results.tar.zst
