@@ -12,7 +12,7 @@ release under test and the VM runtime into `golem/downloaded`:
 | variable | default |
 | --- | --- |
 | `YAGNA_REPO` | `scx1332/yagna-dev` |
-| `YAGNA_TAG` | `pre-rel-v0.19.0-p2p4` |
+| `YAGNA_TAG` | `pre-rel-v0.19.0-p3p0` |
 | `RUNTIME_VM_TAG` | `v0.5.3` (`golemfactory/ya-runtime-vm`) |
 
 `YAGNA_TAG` there is the only place that pins the release; the workflows and
