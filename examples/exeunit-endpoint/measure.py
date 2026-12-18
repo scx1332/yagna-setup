@@ -52,7 +52,9 @@ Needs Python 3.8+, openssl, /dev/kvm access, and:
 Downloads the VM runtime release and the task image once into --cache-dir.
 
 With --runtime-binary, a runtime binary built from source replaces the
-release's in the "-built" configurations; the release's guest files stay.
+release's in the "-built" configurations; the release's guest files stay,
+unless --runtime-guest-dir names a directory with the guest files of the
+same build (kernel, initramfs, self-test image).
 --runtime-output-buffer sets YA_RUNTIME_VM_OUTPUT_BUFFER for those rounds.
 
   python3 measure.py --preset smoke --bin-dir .../target/release-fast \\
@@ -649,6 +651,7 @@ def prepare_runtime(args, work, built):
     descriptors = json.loads((root / "ya-runtime-vm.json").read_text())
     plugins = work / f"plugins-{kind}"
     plugins.mkdir(exist_ok=True)
+    guest = {}
     for d in descriptors:
         runtime = (root / d["runtime-path"]).resolve()
         if built:
@@ -656,6 +659,15 @@ def prepare_runtime(args, work, built):
             # its own path.
             runtime.unlink()
             shutil.copy2(args.runtime_binary, runtime)
+            if args.runtime_guest_dir:
+                # The guest files of the same build, by the release's names.
+                for old in sorted((runtime.parent / "runtime").iterdir()):
+                    new = Path(args.runtime_guest_dir) / old.name
+                    if not new.is_file():
+                        raise SystemExit(f"--runtime-guest-dir: no {old.name}")
+                    old.unlink()
+                    shutil.copy2(new, old)
+                    guest[old.name] = sha256_of(old)
         d["supervisor-path"] = str(Path(args.bin_dir).resolve() / "exe-unit")
         d["runtime-path"] = str(runtime)
     (plugins / "ya-runtime-vm.json").write_text(json.dumps(descriptors, indent=2))
@@ -664,6 +676,8 @@ def prepare_runtime(args, work, built):
         "descriptor_version": descriptors[0].get("version"),
         "archive_sha256": sha256_of(tarball),
         "binary": kind,
+        # sha256 of guest files taken from --runtime-guest-dir.
+        "guest_files": guest,
         "plugins": str(plugins),
     }
 
@@ -792,6 +806,7 @@ class Round:
             "config": config,
             "yagna_exeunit_endpoint": CONFIGS[config],
             "runtime_binary": self.runtime["binary"],
+            "runtime_guest_files": bool(self.runtime["guest_files"]),
             "runtime_output_buffer": self.output_buffer,
             "valid": False,
             "failed": None,
@@ -1794,6 +1809,10 @@ def parse_args(argv):
     ap.add_argument("--runtime-version", default=DEFAULT_RUNTIME_VERSION, help="ya-runtime-vm release tag")
     ap.add_argument("--runtime-binary",
                     help="ya-runtime-vm built from source: the plugin's runtime in the -built configurations")
+    ap.add_argument("--runtime-guest-dir",
+                    help="directory with the guest files built with --runtime-binary (vmlinuz-virt, "
+                         "initramfs.cpio.gz, self-test.gvmi); they replace the release's in the -built "
+                         "configurations [the release's guest files]")
     ap.add_argument("--runtime-output-buffer", type=int,
                     help="YA_RUNTIME_VM_OUTPUT_BUFFER (bytes) of the rounds of the -built configurations [not set]")
     ap.add_argument("--image-hash", default=DEFAULT_IMAGE_HASH, help="sha3-224 of the task image")
@@ -1833,6 +1852,10 @@ def parse_args(argv):
             ap.error(f"unknown configuration {c}")
         if is_built(c) and not args.runtime_binary:
             ap.error(f"configuration {c} needs --runtime-binary")
+    if args.runtime_guest_dir:
+        if not args.runtime_binary:
+            ap.error("--runtime-guest-dir needs --runtime-binary")
+        args.runtime_guest_dir = str(Path(args.runtime_guest_dir).resolve())
     return args
 
 

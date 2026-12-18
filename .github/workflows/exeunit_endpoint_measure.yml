@@ -42,6 +42,16 @@ on:
         description: 'branch or commit of scx1332/ya-runtime-vm to build the runtime binary of the -built configurations from (empty: none)'
         required: false
         default: ''
+      runtime_repo:
+        description: 'repository of runtime_ref'
+        required: false
+        default: scx1332/ya-runtime-vm
+      runtime_guest:
+        description: 'guest files of the -built configurations: of the release, or built from runtime_ref with the binary'
+        required: false
+        type: choice
+        default: release
+        options: [release, built]
       runtime_output_buffer:
         description: 'YA_RUNTIME_VM_OUTPUT_BUFFER, bytes, in the -built configurations (empty: not set)'
         required: false
@@ -71,6 +81,8 @@ jobs:
       STREAM_MIB: ${{ inputs.stream_mib }}
       RUNTIME_VM_TAG: ${{ inputs.runtime_vm_tag }}
       RUNTIME_REF: ${{ inputs.runtime_ref }}
+      RUNTIME_REPO: ${{ inputs.runtime_repo }}
+      RUNTIME_GUEST: ${{ inputs.runtime_guest }}
       RUNTIME_OUTPUT_BUFFER: ${{ inputs.runtime_output_buffer }}
       CONFIGS: ${{ inputs.configs }}
       # The task image (alpine with coreutils, as examples/transfertest uses).
@@ -97,7 +109,7 @@ jobs:
         if: inputs.runtime_ref != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: scx1332/ya-runtime-vm
+          repository: ${{ inputs.runtime_repo }}
           ref: ${{ inputs.runtime_ref }}
           path: runtime-vm
           persist-credentials: false
@@ -112,6 +124,7 @@ jobs:
           [[ $RUNTIME_VM_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $RUNTIME_VM_TAG"; exit 1; }
           [[ $CONFIGS =~ ^[a-z,-]*$ ]] || { echo "not a list of configurations: $CONFIGS"; exit 1; }
           [[ $RUNTIME_OUTPUT_BUFFER =~ ^[0-9]*$ ]] || { echo "not a number: $RUNTIME_OUTPUT_BUFFER"; exit 1; }
+          [[ $RUNTIME_REPO =~ ^(scx1332|golemfactory)/ya-runtime-vm$ ]] || { echo "not a runtime repository: $RUNTIME_REPO"; exit 1; }
           runtime_commit=
           runtime_rust=
           if [[ -n $RUNTIME_REF ]]; then
@@ -149,7 +162,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: golem/exeunit-endpoint/runtime-bin
-          key: exeunit-endpoint-runtime-${{ steps.v.outputs.runtime_commit }}-rust-${{ steps.v.outputs.runtime_rust }}
+          key: exeunit-endpoint-runtime-${{ steps.v.outputs.runtime_commit }}-rust-${{ steps.v.outputs.runtime_rust }}-guest-${{ inputs.runtime_guest }}
 
       - name: Install Rust and protoc
         if: steps.yagna-bin.outputs.cache-hit != 'true' || (inputs.runtime_ref != '' && steps.runtime-bin.outputs.cache-hit != 'true')
@@ -217,6 +230,17 @@ jobs:
           time cargo build --locked --release -p ya-runtime-vm --target x86_64-unknown-linux-musl
           mkdir -p ../golem/exeunit-endpoint/runtime-bin
           cp target/x86_64-unknown-linux-musl/release/ya-runtime-vm ../golem/exeunit-endpoint/runtime-bin/
+          if [[ $RUNTIME_GUEST == built ]]; then
+            # The runtime's `mise run guest-image` and `fetch-self-test`.
+            cargo rustc --locked --profile guest -p ya-vm-guest-agent --features freestanding \
+              --bin ya-vm-guest-agent --target x86_64-unknown-linux-musl -- \
+              -C relocation-model=static -C link-self-contained=no
+            python3 scripts/build-guest-image.py
+            python3 scripts/fetch-self-test.py
+            mkdir -p ../golem/exeunit-endpoint/runtime-bin/guest
+            cp build/guest/vmlinuz-virt build/guest/initramfs.cpio.gz build/guest/self-test.gvmi \
+              ../golem/exeunit-endpoint/runtime-bin/guest/
+          fi
 
       - name: Save runtime binary
         if: inputs.runtime_ref != '' && steps.runtime-bin.outputs.cache-hit != 'true'
@@ -263,6 +287,7 @@ jobs:
           [[ -z $CALLS ]] || args+=(--calls "$CALLS")
           [[ -z $STREAM_MIB ]] || args+=(--stream-mib "$STREAM_MIB")
           [[ -z $RUNTIME_REF ]] || args+=(--runtime-binary golem/exeunit-endpoint/runtime-bin/ya-runtime-vm)
+          [[ -z $RUNTIME_REF || $RUNTIME_GUEST != built ]] || args+=(--runtime-guest-dir golem/exeunit-endpoint/runtime-bin/guest)
           [[ -z $RUNTIME_OUTPUT_BUFFER ]] || args+=(--runtime-output-buffer "$RUNTIME_OUTPUT_BUFFER")
           [[ -z $CONFIGS ]] || args+=(--configs "$CONFIGS")
           python3 examples/exeunit-endpoint/measure.py \

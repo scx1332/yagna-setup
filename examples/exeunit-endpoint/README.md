@@ -132,6 +132,9 @@ runtime's repository. The configurations `old-built` and `direct-built` use it
 in place of the release's runtime binary, with the guest files of the runtime
 release; `--configs` picks the configurations of a run and the order they
 alternate in (with `--runtime-binary` the default is `direct,direct-built`).
+`--runtime-guest-dir <dir>` names the guest files of the same build (kernel,
+initramfs, self-test image), for a runtime whose guest protocol differs from
+the release's; they then replace the release's in those configurations.
 `--runtime-output-buffer <bytes>` sets `YA_RUNTIME_VM_OUTPUT_BUFFER`, the
 guest's buffer for a process's output, in the rounds of the `-built`
 configurations; each round records the value.
