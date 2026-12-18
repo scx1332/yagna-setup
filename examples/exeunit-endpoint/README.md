@@ -125,6 +125,18 @@ many minutes. The build profile is recorded; with a dev profile the summary
 says first that the figures come from an unoptimized build and show only that
 the parts work, not speed.
 
+## Merged supervisor
+
+`--merged-supervisor <file>` names one executable that is both the ExeUnit and
+the VM runtime (`ya-exe-unit-vm`, built from the runtime's repository). The
+configurations `old-merged` and `direct-merged` use it as the plugin's
+supervisor and runtime, with the guest files of the runtime release, in place
+of `exe-unit` and the release's runtime binary; `--configs` picks the
+configurations of a run and the order they alternate in (with
+`--merged-supervisor` the default is `direct,direct-merged`). In a merged
+round the runtime has no processes of its own: its CPU and memory count as the
+ExeUnit's, so compare the figures "ExeUnit and runtime together".
+
 ## Workflow
 
 `.github/workflows/exeunit_endpoint_measure.yml`, started by hand only. It

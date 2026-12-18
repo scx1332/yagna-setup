@@ -38,6 +38,14 @@ on:
         description: 'ya-runtime-vm release'
         required: true
         default: v0.5.3
+      merged_ref:
+        description: 'branch or commit of scx1332/ya-runtime-vm with ya-exe-unit-vm, the ExeUnit and the VM runtime in one executable (empty: none)'
+        required: false
+        default: ''
+      configs:
+        description: 'configurations, comma separated: old, direct, old-merged, direct-merged (empty: old,direct; with merged_ref direct,direct-merged)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -58,6 +66,8 @@ jobs:
       CALLS: ${{ inputs.calls }}
       STREAM_MIB: ${{ inputs.stream_mib }}
       RUNTIME_VM_TAG: ${{ inputs.runtime_vm_tag }}
+      MERGED_REF: ${{ inputs.merged_ref }}
+      CONFIGS: ${{ inputs.configs }}
       # The task image (alpine with coreutils, as examples/transfertest uses).
       IMAGE_HASH: bbeda53ac70424285a5e40329b87868ecfe80f1e85a93a05404a51ab
       # VM images come from a stand-in registry while registry.golem.network
@@ -78,6 +88,15 @@ jobs:
           path: yagna-dev
           persist-credentials: false
 
+      - name: Check out the runtime with the merged supervisor
+        if: inputs.merged_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scx1332/ya-runtime-vm
+          ref: ${{ inputs.merged_ref }}
+          path: runtime-vm
+          persist-credentials: false
+
       - name: Versions
         id: v
         run: |
@@ -86,6 +105,14 @@ jobs:
             [[ -z $n || $n =~ ^[1-9][0-9]{0,4}$ ]] || { echo "not a count: $n"; exit 1; }
           done
           [[ $RUNTIME_VM_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $RUNTIME_VM_TAG"; exit 1; }
+          [[ $CONFIGS =~ ^[a-z,-]*$ ]] || { echo "not a list of configurations: $CONFIGS"; exit 1; }
+          merged_commit=
+          merged_rust=
+          if [[ -n $MERGED_REF ]]; then
+            merged_commit=$(git -C runtime-vm rev-parse HEAD)
+            merged_rust=$(sed -n 's/^rust = { version = "\([0-9.]*\)".*/\1/p' runtime-vm/mise.toml)
+            [[ -n $merged_rust ]] || { echo "no rust version in runtime-vm/mise.toml"; exit 1; }
+          fi
           # The tool versions of yagna's own CI (its mise.toml).
           rust=$(sed -n 's/^rust = { version = "\([0-9.]*\)".*/\1/p' yagna-dev/mise.toml)
           protoc=$(sed -n 's/^protoc = "\([0-9.]*\)"$/\1/p' yagna-dev/mise.toml)
@@ -93,6 +120,8 @@ jobs:
           revs=$(examples/exeunit-endpoint/p2p_tools.sh revs yagna-dev)
           {
             echo "yagna_commit=$(git -C yagna-dev rev-parse HEAD)"
+            echo "merged_commit=$merged_commit"
+            echo "merged_rust=$merged_rust"
             echo "rust=$rust"
             echo "protoc=$protoc"
             echo "$revs"
@@ -108,8 +137,16 @@ jobs:
           path: golem/exeunit-endpoint/bin
           key: exeunit-endpoint-yagna-${{ inputs.build }}-${{ steps.v.outputs.yagna_commit }}-rust-${{ steps.v.outputs.rust }}
 
+      - name: Cached merged supervisor
+        id: merged-bin
+        if: inputs.merged_ref != ''
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/merged-bin
+          key: exeunit-endpoint-merged-${{ steps.v.outputs.merged_commit }}-rust-${{ steps.v.outputs.merged_rust }}
+
       - name: Install Rust and protoc
-        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        if: steps.yagna-bin.outputs.cache-hit != 'true' || (inputs.merged_ref != '' && steps.merged-bin.outputs.cache-hit != 'true')
         env:
           RUST: ${{ steps.v.outputs.rust }}
           PROTOC_VERSION: ${{ steps.v.outputs.protoc }}
@@ -149,6 +186,39 @@ jobs:
           path: golem/exeunit-endpoint/bin
           key: ${{ steps.yagna-bin.outputs.cache-primary-key }}
 
+      # The runtime's own build (its `mise run build-release`), for the
+      # merged executable: OpenVMM prepared from its pinned checkout, a
+      # static musl binary, the runtime's release profile.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.merged_ref != '' && steps.merged-bin.outputs.cache-hit != 'true'
+        with:
+          workspaces: runtime-vm
+          prefix-key: exeunit-endpoint-v1
+          key: merged
+          cache-on-failure: true
+
+      - name: Build the merged supervisor
+        if: inputs.merged_ref != '' && steps.merged-bin.outputs.cache-hit != 'true'
+        working-directory: runtime-vm
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.v.outputs.merged_rust }}
+        run: |
+          set -euo pipefail
+          command -v musl-gcc >/dev/null || (sudo apt-get update && sudo apt-get install -y musl-tools)
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustup target add x86_64-unknown-linux-musl
+          python3 scripts/prepare_openvmm.py
+          time cargo build --locked --release -p ya-exe-unit-vm --target x86_64-unknown-linux-musl
+          mkdir -p ../golem/exeunit-endpoint/merged-bin
+          cp target/x86_64-unknown-linux-musl/release/ya-exe-unit-vm ../golem/exeunit-endpoint/merged-bin/
+
+      - name: Save merged supervisor
+        if: inputs.merged_ref != '' && steps.merged-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/exeunit-endpoint/merged-bin
+          key: ${{ steps.merged-bin.outputs.cache-primary-key }}
+
       - name: Cached relay and directory
         id: p2p-bin
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -186,6 +256,8 @@ jobs:
           [[ -z $ROUNDS ]] || args+=(--rounds "$ROUNDS")
           [[ -z $CALLS ]] || args+=(--calls "$CALLS")
           [[ -z $STREAM_MIB ]] || args+=(--stream-mib "$STREAM_MIB")
+          [[ -z $MERGED_REF ]] || args+=(--merged-supervisor golem/exeunit-endpoint/merged-bin/ya-exe-unit-vm)
+          [[ -z $CONFIGS ]] || args+=(--configs "$CONFIGS")
           python3 examples/exeunit-endpoint/measure.py \
             --preset "$PRESET" "${args[@]}" \
             --bin-dir golem/exeunit-endpoint/bin \

@@ -51,6 +51,11 @@ Needs Python 3.8+, openssl, /dev/kvm access, and:
   --directory-bin  golem-p2p (the CLI, for `golem-p2p directory`)
 Downloads the VM runtime release and the task image once into --cache-dir.
 
+With --merged-supervisor, one executable that is both the ExeUnit and the VM
+runtime (ya-exe-unit-vm) replaces exe-unit and the release's runtime binary;
+the release's guest files stay. The runtime then has no processes of its own:
+its CPU and memory are the ExeUnit's.
+
   python3 measure.py --preset smoke --bin-dir .../target/release-fast \\
       --build-profile release-fast --relay-bin .../iroh-relay \\
       --directory-bin .../golem-p2p --work-dir golem/exeunit-endpoint/work \\
@@ -117,7 +122,14 @@ PRESETS = {
     },
 }
 
-CONFIGS = {"old": "off", "direct": "on"}
+# Configuration -> YA_EXEUNIT_ENDPOINT of both daemons. With "-merged" the
+# plugin's supervisor is the executable of --merged-supervisor (the ExeUnit
+# and the VM runtime in one) instead of exe-unit and the runtime binary.
+CONFIGS = {"old": "off", "direct": "on", "old-merged": "off", "direct-merged": "on"}
+
+
+def is_merged(config):
+    return config.endswith("-merged")
 
 DEFAULT_RUNTIME_VERSION = "v0.5.3"
 # golem/alpine with coreutils (examples/transfertest/image), as the transfer
@@ -611,9 +623,11 @@ def download(url, dest, timeout=300):
 # --- setup ---------------------------------------------------------------------
 
 
-def prepare_runtime(args, work):
+def prepare_runtime(args, work, merged):
     """The VM runtime release (cached), unpacked, and a plugin descriptor that
-    points at our exe-unit."""
+    points at our exe-unit; or, if `merged`, at the --merged-supervisor
+    executable put in place of the release's runtime binary, next to the
+    guest files it looks for there."""
     version = args.runtime_version
     cache = Path(args.cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
@@ -623,7 +637,8 @@ def prepare_runtime(args, work):
         url = f"https://github.com/golemfactory/ya-runtime-vm/releases/download/{version}/{name}.tar.gz"
         log(f"downloading the VM runtime {version}")
         download(url, tarball)
-    dest = work / "runtime"
+    kind = "merged" if merged else "separate"
+    dest = work / f"runtime-{kind}"
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -635,17 +650,30 @@ def prepare_runtime(args, work):
         t.extractall(dest)
     root = dest / name
     descriptors = json.loads((root / "ya-runtime-vm.json").read_text())
-    plugins = work / "plugins"
+    plugins = work / f"plugins-{kind}"
     plugins.mkdir(exist_ok=True)
     for d in descriptors:
-        d["supervisor-path"] = str(Path(args.bin_dir).resolve() / "exe-unit")
-        d["runtime-path"] = str((root / d["runtime-path"]).resolve())
+        runtime = (root / d["runtime-path"]).resolve()
+        if merged:
+            # A copy, not a link: the executable finds the guest files
+            # next to its own path.
+            supervisor = runtime.parent / Path(args.merged_supervisor).name
+            shutil.copy2(args.merged_supervisor, supervisor)
+            runtime.unlink()
+            d["supervisor-path"] = d["runtime-path"] = str(supervisor)
+        else:
+            d["supervisor-path"] = str(Path(args.bin_dir).resolve() / "exe-unit")
+            d["runtime-path"] = str(runtime)
     (plugins / "ya-runtime-vm.json").write_text(json.dumps(descriptors, indent=2))
     return {
         "version": version,
         "descriptor_version": descriptors[0].get("version"),
         "archive_sha256": sha256_of(tarball),
+        "supervisor": kind,
         "plugins": str(plugins),
+        # The ExeUnit's process name (at most 15 bytes) and the start of its
+        # log files' names.
+        "exeunit_name": Path(args.merged_supervisor).name if merged else "exe-unit",
     }
 
 
@@ -761,6 +789,8 @@ class Round:
     def __init__(self, ctx, index, config):
         self.ctx, self.args = ctx, ctx.args
         self.index, self.config = index, config
+        self.runtime = ctx.runtimes[is_merged(config)]
+        self.exeunit_name = self.runtime["exeunit_name"]
         self.name = f"round-{index:02d}-{config}"
         self.dir = ctx.work / self.name
         self.logs = ctx.out / "logs" / self.name
@@ -769,6 +799,7 @@ class Round:
             "index": index,
             "config": config,
             "yagna_exeunit_endpoint": CONFIGS[config],
+            "supervisor": self.runtime["supervisor"],
             "valid": False,
             "failed": None,
             "phases_s": {},
@@ -896,7 +927,7 @@ class Round:
             penv = dict(self.prov_env)
             penv.update({
                 "DATA_DIR": str(self.dir / "provider" / "providerdir"),
-                "EXE_UNIT_PATH": str(Path(self.ctx.runtime["plugins"]) / "*.json"),
+                "EXE_UNIT_PATH": str(Path(self.runtime["plugins"]) / "*.json"),
                 "SUBNET": self.ctx.subnet,
                 "NODE_NAME": f"measure-provider-{self.index}",
                 # The image comes from the harness on 127.0.0.1.
@@ -1043,7 +1074,7 @@ class Round:
         def find():
             table = proc_table()
             for pid in descendants(self.agent.pid, table):
-                if table[pid][1] == "exe-unit" and activity.encode() in b" ".join(cmdline(pid)):
+                if table[pid][1] == self.exeunit_name and activity.encode() in b" ".join(cmdline(pid)):
                     return pid
             return None
 
@@ -1081,7 +1112,7 @@ class Round:
             self.activity = activity
             self.result["activity_id"] = activity
             self.result["measured_create_ms"] = round(ms, 1)
-            if self.config == "direct":
+            if CONFIGS[self.config] == "on":
                 # The calls start once the requestor is connected (else the
                 # first ones would rightly go the old path).
                 m = self.procs["requestor_yagna"].wait_for_line(
@@ -1245,7 +1276,9 @@ class Round:
         }}]
         pids, names = self.stream_pids()
         before = {k: {p: cpu_ticks(p) for p in v} for k, v in pids.items()}
-        threads_before = {p: thread_ticks(p) for p in pids["runtime"]}
+        # The ExeUnit's threads too: with a merged supervisor the VM's are
+        # among them.
+        threads_before = {p: thread_ticks(p) for p in pids["runtime"] + pids["exeunit"]}
         host_before = host_cpu_ticks()
         own_before = os.times()
         t_exec = time.monotonic()
@@ -1345,7 +1378,7 @@ class Round:
         first_out, last_out, finished, mismatch = st["first"], st["last"], st["finished"], st["mismatch"]
         own_after = os.times()
         host_after = host_cpu_ticks()
-        threads_after = {p: thread_ticks(p) for p in pids["runtime"]}
+        threads_after = {p: thread_ticks(p) for p in pids["runtime"] + pids["exeunit"]}
         after = {k: {p: cpu_ticks(p) for p in v} for k, v in pids.items()}
         cpu = {}
         for k, v in before.items():
@@ -1362,7 +1395,7 @@ class Round:
                 runtime_parts[names.get(p, str(p))] = round(
                     runtime_parts.get(names.get(p, str(p)), 0) + (a - b) / CLK_TCK, 2)
         cpu["runtime_parts"] = runtime_parts
-        # The runtime's CPU by thread, under "process/thread name": every
+        # The runtime's and the ExeUnit's CPU by thread, under "process/thread name": every
         # thread that used any, the busiest first (the VM's virtual CPUs and
         # its I/O threads apart).
         by_thread = {}
@@ -1370,7 +1403,8 @@ class Round:
             for tid, (comm, b) in threads.items():
                 a = threads_after.get(p, {}).get(tid)
                 if a is not None and a[1] > b:
-                    by_thread.setdefault(f"{names.get(p, p)}/{comm}", []).append(a[1] - b)
+                    process = names.get(p, self.exeunit_name if p == self.exe_pid else p)
+                    by_thread.setdefault(f"{process}/{comm}", []).append(a[1] - b)
         cpu["runtime_threads"] = {k: [round(t / CLK_TCK, 2) for t in sorted(v, reverse=True)]
                                   for k, v in sorted(by_thread.items())}
         # The whole machine in the same time, steal included.
@@ -1456,7 +1490,7 @@ class Round:
 
     def exeunit_logs(self, activity):
         found = []
-        for path in sorted((self.logs / "files").rglob("exe-unit_*.log")):
+        for path in sorted((self.logs / "files").rglob(f"{self.exeunit_name}_*.log")):
             if activity in str(path):
                 found.append(path.read_text(errors="replace"))
         return "\n".join(found)
@@ -1507,7 +1541,7 @@ class Round:
         self.result["endpoint_setup_ms"] = ms_between(started, log_time(exeunit, "ExeUnit endpoint registered"))
         self.result["dial_ms"] = ms_between(log_time(requestor, f"Created Activity [{activity}]"),
                                             log_time(requestor, f"connected to the ExeUnit of activity {activity}"))
-        if self.config == "direct":
+        if CONFIGS[self.config] == "on":
             c, s = proof.get("requestor_counters"), proof.get("exeunit_stats")
             if c is None:
                 problems.append("the requestor logged no call counters for the activity")
@@ -1572,6 +1606,8 @@ METRICS = [
      lambda r: r["cpu_s_stream"]["provider_yagna"]),
     ("cpu_exeunit_s", "CPU during the stream, ExeUnit, s", lambda r: r["cpu_s_stream"]["exeunit"]),
     ("cpu_runtime_s", "CPU during the stream, runtime (incl. VM), s", lambda r: r["cpu_s_stream"]["runtime"]),
+    ("cpu_exeunit_runtime_s", "CPU during the stream, ExeUnit and runtime together, s",
+     lambda r: r["cpu_s_stream"]["exeunit"] + r["cpu_s_stream"]["runtime"]),
     ("rss_exeunit_mib", "Resident memory, ExeUnit, idle, MiB", lambda r: r["rss_idle_kib"]["exeunit"] / 1024),
     ("rss_started_mib", "Resident memory, ExeUnit and runtime together, VM started, MiB",
      lambda r: (r["rss_started_kib"]["exeunit"] + r["rss_started_kib"]["runtime"]) / 1024),
@@ -1584,6 +1620,8 @@ METRICS = [
 def summarize(rounds):
     out = {}
     for config in CONFIGS:
+        if not any(r["config"] == config for r in rounds):
+            continue
         out[config] = {}
         for key, _, getter in METRICS:
             values = metric_values(rounds, config, getter)
@@ -1630,12 +1668,13 @@ def markdown(report):
     lines.append("")
     lines.append("Median and range (min–max) over the valid rounds of each configuration.")
     lines.append("")
-    lines.append("| Figure | old | direct |")
-    lines.append("|---|---|---|")
+    configs = [c for c in CONFIGS if c in p["configs"]]
+    lines.append("| Figure | " + " | ".join(configs) + " |")
+    lines.append("|---" * (len(configs) + 1) + "|")
     s = report["summary"]
     for key, label, _ in METRICS:
         cells = []
-        for config in CONFIGS:
+        for config in configs:
             m = s.get(config, {}).get(key)
             if not m:
                 cells.append("–")
@@ -1645,7 +1684,7 @@ def markdown(report):
                 cells.append(f"{fmt(m['median'])} ({fmt(m['min'])}–{fmt(m['max'])}, n={m['n']})")
         if all(c == "–" for c in cells):
             continue
-        lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
     lines.append("")
     lines.append("### Every round")
     lines.append("")
@@ -1748,13 +1787,18 @@ def parse_args(argv):
     ap.add_argument("--stream-mib", type=int, help="MiB of streamed output per round")
     ap.add_argument("--control-mib", type=int,
                     help="MiB the guest writes to /dev/null before the stream (0: no control)")
-    ap.add_argument("--configs", default="old,direct", help="configurations, in the order they alternate")
+    ap.add_argument("--configs",
+                    help="configurations, in the order they alternate: old, direct, old-merged, direct-merged "
+                         "[old,direct; with --merged-supervisor direct,direct-merged]")
     ap.add_argument("--bin-dir", required=True, help="directory with yagna, ya-provider and exe-unit")
     ap.add_argument("--build-profile", required=True, help="cargo profile of --bin-dir, recorded")
     ap.add_argument("--yagna-commit", default="unknown", help="yagna commit of --bin-dir, recorded")
     ap.add_argument("--relay-bin", required=True)
     ap.add_argument("--directory-bin", required=True)
     ap.add_argument("--runtime-version", default=DEFAULT_RUNTIME_VERSION, help="ya-runtime-vm release tag")
+    ap.add_argument("--merged-supervisor",
+                    help="executable with the ExeUnit and the VM runtime in one: the plugin's supervisor and "
+                         "runtime in the -merged configurations")
     ap.add_argument("--image-hash", default=DEFAULT_IMAGE_HASH, help="sha3-224 of the task image")
     ap.add_argument("--registry", default=os.environ.get("GOLEM_REGISTRY_URL", DEFAULT_REGISTRY),
                     help="image registry [GOLEM_REGISTRY_URL or the official one]")
@@ -1784,10 +1828,14 @@ def parse_args(argv):
             ap.error(f"--{key.replace('_', '-')} {getattr(args, key)}")
     if args.calls > 0 and args.exec_trips == 0:
         ap.error("--calls needs a small Exec to ask about: --exec-trips 1 or more")
+    if args.configs is None:
+        args.configs = "direct,direct-merged" if args.merged_supervisor else "old,direct"
     args.configs = [c.strip() for c in args.configs.split(",") if c.strip()]
     for c in args.configs:
         if c not in CONFIGS:
             ap.error(f"unknown configuration {c}")
+        if is_merged(c) and not args.merged_supervisor:
+            ap.error(f"configuration {c} needs --merged-supervisor")
     return args
 
 
@@ -1812,6 +1860,12 @@ def main(argv):
     (ctx.out / "logs" / "setup").mkdir(parents=True)
     bin_dir = Path(args.bin_dir).resolve()
     ctx.bins = {name: bin_dir / name for name in ("yagna", "ya-provider", "exe-unit")}
+    if args.merged_supervisor:
+        args.merged_supervisor = str(Path(args.merged_supervisor).resolve())
+        ctx.bins["merged-supervisor"] = Path(args.merged_supervisor)
+        if len(Path(args.merged_supervisor).name.encode()) > 15:
+            raise SystemExit(f"--merged-supervisor: name {Path(args.merged_supervisor).name} longer than a "
+                             f"process name")
     for name, path in list(ctx.bins.items()) + [("relay", Path(args.relay_bin)),
                                                 ("directory", Path(args.directory_bin))]:
         if not os.access(path, os.X_OK):
@@ -1855,8 +1909,10 @@ def main(argv):
         report["binaries"][name] = binary_info(path)
     setup["binaries_s"] = round(time.monotonic() - t, 3)
     t = time.monotonic()
-    ctx.runtime = prepare_runtime(args, ctx.work)
-    report["runtime"] = {k: v for k, v in ctx.runtime.items() if k != "plugins"}
+    ctx.runtimes = {merged: prepare_runtime(args, ctx.work, merged)
+                    for merged in sorted({is_merged(c) for c in args.configs})}
+    report["runtime"] = {k: v for k, v in next(iter(ctx.runtimes.values())).items()
+                         if k in ("version", "descriptor_version", "archive_sha256")}
     setup["runtime_s"] = round(time.monotonic() - t, 3)
     t = time.monotonic()
     image, report["image"] = prepare_image(args)
@@ -1907,7 +1963,8 @@ def main(argv):
             ctx.network.stop()
         ctx.image_server.close()
         if not args.keep_work:
-            shutil.rmtree(ctx.work / "runtime", ignore_errors=True)
+            for kind in ("separate", "merged"):
+                shutil.rmtree(ctx.work / f"runtime-{kind}", ignore_errors=True)
     write_report(ctx, report, t0)
     bad = report["counts"]["failed"] + report["counts"]["invalid"]
     log(f"done: {report['counts']}; results in {ctx.out}")
