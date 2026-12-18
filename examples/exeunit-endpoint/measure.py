@@ -1100,6 +1100,13 @@ class Round:
         with self.phase("deploy"):
             batch = self.exec(activity, [{"deploy": {}}, {"start": {}}])
             self.wait_batch(activity, batch, 1, self.args.deploy_timeout)
+            # With the VM started: the ExeUnit, and the runtime's processes
+            # (the VM's memory is theirs) summed.
+            runtime_rss = [rss_kib(p) for p in descendants(self.exe_pid)]
+            self.result["rss_started_kib"] = {
+                "exeunit": rss_kib(self.exe_pid),
+                "runtime": sum(r for r in runtime_rss if r),
+            }
 
         if self.args.exec_trips > 0:
             self.exec_round_trips(activity)
@@ -1566,6 +1573,8 @@ METRICS = [
     ("cpu_exeunit_s", "CPU during the stream, ExeUnit, s", lambda r: r["cpu_s_stream"]["exeunit"]),
     ("cpu_runtime_s", "CPU during the stream, runtime (incl. VM), s", lambda r: r["cpu_s_stream"]["runtime"]),
     ("rss_exeunit_mib", "Resident memory, ExeUnit, idle, MiB", lambda r: r["rss_idle_kib"]["exeunit"] / 1024),
+    ("rss_started_mib", "Resident memory, ExeUnit and runtime together, VM started, MiB",
+     lambda r: (r["rss_started_kib"]["exeunit"] + r["rss_started_kib"]["runtime"]) / 1024),
     ("rss_requestor_mib", "Resident memory, requestor yagna, idle, MiB",
      lambda r: r["rss_idle_kib"]["requestor_yagna"] / 1024),
     ("round_wall_s", "Round wall time, s", lambda r: r["wall_s"]),
