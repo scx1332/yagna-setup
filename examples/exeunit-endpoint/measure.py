@@ -51,10 +51,9 @@ Needs Python 3.8+, openssl, /dev/kvm access, and:
   --directory-bin  golem-p2p (the CLI, for `golem-p2p directory`)
 Downloads the VM runtime release and the task image once into --cache-dir.
 
-With --merged-supervisor, one executable that is both the ExeUnit and the VM
-runtime (ya-exe-unit-vm) replaces exe-unit and the release's runtime binary;
-the release's guest files stay. The runtime then has no processes of its own:
-its CPU and memory are the ExeUnit's.
+With --runtime-binary, a runtime binary built from source replaces the
+release's in the "-built" configurations; the release's guest files stay.
+--runtime-output-buffer sets YA_RUNTIME_VM_OUTPUT_BUFFER for those rounds.
 
   python3 measure.py --preset smoke --bin-dir .../target/release-fast \\
       --build-profile release-fast --relay-bin .../iroh-relay \\
@@ -122,14 +121,13 @@ PRESETS = {
     },
 }
 
-# Configuration -> YA_EXEUNIT_ENDPOINT of both daemons. With "-merged" the
-# plugin's supervisor is the executable of --merged-supervisor (the ExeUnit
-# and the VM runtime in one) instead of exe-unit and the runtime binary.
-CONFIGS = {"old": "off", "direct": "on", "old-merged": "off", "direct-merged": "on"}
+# Configuration -> YA_EXEUNIT_ENDPOINT of both daemons. With "-built" the
+# plugin's runtime is the binary of --runtime-binary instead of the release's.
+CONFIGS = {"old": "off", "direct": "on", "old-built": "off", "direct-built": "on"}
 
 
-def is_merged(config):
-    return config.endswith("-merged")
+def is_built(config):
+    return config.endswith("-built")
 
 DEFAULT_RUNTIME_VERSION = "v0.5.3"
 # golem/alpine with coreutils (examples/transfertest/image), as the transfer
@@ -623,11 +621,10 @@ def download(url, dest, timeout=300):
 # --- setup ---------------------------------------------------------------------
 
 
-def prepare_runtime(args, work, merged):
+def prepare_runtime(args, work, built):
     """The VM runtime release (cached), unpacked, and a plugin descriptor that
-    points at our exe-unit; or, if `merged`, at the --merged-supervisor
-    executable put in place of the release's runtime binary, next to the
-    guest files it looks for there."""
+    points at our exe-unit; if `built`, with the --runtime-binary file in
+    place of the release's runtime binary, next to the release's guest files."""
     version = args.runtime_version
     cache = Path(args.cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
@@ -637,7 +634,7 @@ def prepare_runtime(args, work, merged):
         url = f"https://github.com/golemfactory/ya-runtime-vm/releases/download/{version}/{name}.tar.gz"
         log(f"downloading the VM runtime {version}")
         download(url, tarball)
-    kind = "merged" if merged else "separate"
+    kind = "built" if built else "release"
     dest = work / f"runtime-{kind}"
     if dest.exists():
         shutil.rmtree(dest)
@@ -654,26 +651,20 @@ def prepare_runtime(args, work, merged):
     plugins.mkdir(exist_ok=True)
     for d in descriptors:
         runtime = (root / d["runtime-path"]).resolve()
-        if merged:
-            # A copy, not a link: the executable finds the guest files
-            # next to its own path.
-            supervisor = runtime.parent / Path(args.merged_supervisor).name
-            shutil.copy2(args.merged_supervisor, supervisor)
+        if built:
+            # A copy, not a link: the runtime finds the guest files next to
+            # its own path.
             runtime.unlink()
-            d["supervisor-path"] = d["runtime-path"] = str(supervisor)
-        else:
-            d["supervisor-path"] = str(Path(args.bin_dir).resolve() / "exe-unit")
-            d["runtime-path"] = str(runtime)
+            shutil.copy2(args.runtime_binary, runtime)
+        d["supervisor-path"] = str(Path(args.bin_dir).resolve() / "exe-unit")
+        d["runtime-path"] = str(runtime)
     (plugins / "ya-runtime-vm.json").write_text(json.dumps(descriptors, indent=2))
     return {
         "version": version,
         "descriptor_version": descriptors[0].get("version"),
         "archive_sha256": sha256_of(tarball),
-        "supervisor": kind,
+        "binary": kind,
         "plugins": str(plugins),
-        # The ExeUnit's process name (at most 15 bytes) and the start of its
-        # log files' names.
-        "exeunit_name": Path(args.merged_supervisor).name if merged else "exe-unit",
     }
 
 
@@ -789,8 +780,9 @@ class Round:
     def __init__(self, ctx, index, config):
         self.ctx, self.args = ctx, ctx.args
         self.index, self.config = index, config
-        self.runtime = ctx.runtimes[is_merged(config)]
-        self.exeunit_name = self.runtime["exeunit_name"]
+        self.runtime = ctx.runtimes[is_built(config)]
+        # YA_RUNTIME_VM_OUTPUT_BUFFER of the round, None: not set.
+        self.output_buffer = ctx.args.runtime_output_buffer if is_built(config) else None
         self.name = f"round-{index:02d}-{config}"
         self.dir = ctx.work / self.name
         self.logs = ctx.out / "logs" / self.name
@@ -799,7 +791,8 @@ class Round:
             "index": index,
             "config": config,
             "yagna_exeunit_endpoint": CONFIGS[config],
-            "supervisor": self.runtime["supervisor"],
+            "runtime_binary": self.runtime["binary"],
+            "runtime_output_buffer": self.output_buffer,
             "valid": False,
             "failed": None,
             "phases_s": {},
@@ -925,6 +918,10 @@ class Round:
             self.result["requestor_id"] = self.req_id
             self.result["provider_id"] = self.prov_id
             penv = dict(self.prov_env)
+            if self.output_buffer is not None:
+                # ya-provider passes its environment on to the ExeUnit, and
+                # the ExeUnit to the runtime.
+                penv["YA_RUNTIME_VM_OUTPUT_BUFFER"] = str(self.output_buffer)
             penv.update({
                 "DATA_DIR": str(self.dir / "provider" / "providerdir"),
                 "EXE_UNIT_PATH": str(Path(self.runtime["plugins"]) / "*.json"),
@@ -1074,7 +1071,7 @@ class Round:
         def find():
             table = proc_table()
             for pid in descendants(self.agent.pid, table):
-                if table[pid][1] == self.exeunit_name and activity.encode() in b" ".join(cmdline(pid)):
+                if table[pid][1] == "exe-unit" and activity.encode() in b" ".join(cmdline(pid)):
                     return pid
             return None
 
@@ -1276,8 +1273,7 @@ class Round:
         }}]
         pids, names = self.stream_pids()
         before = {k: {p: cpu_ticks(p) for p in v} for k, v in pids.items()}
-        # The ExeUnit's threads too: with a merged supervisor the VM's are
-        # among them.
+        # The ExeUnit's threads too.
         threads_before = {p: thread_ticks(p) for p in pids["runtime"] + pids["exeunit"]}
         host_before = host_cpu_ticks()
         own_before = os.times()
@@ -1403,7 +1399,7 @@ class Round:
             for tid, (comm, b) in threads.items():
                 a = threads_after.get(p, {}).get(tid)
                 if a is not None and a[1] > b:
-                    process = names.get(p, self.exeunit_name if p == self.exe_pid else p)
+                    process = names.get(p, "exe-unit" if p == self.exe_pid else p)
                     by_thread.setdefault(f"{process}/{comm}", []).append(a[1] - b)
         cpu["runtime_threads"] = {k: [round(t / CLK_TCK, 2) for t in sorted(v, reverse=True)]
                                   for k, v in sorted(by_thread.items())}
@@ -1490,7 +1486,7 @@ class Round:
 
     def exeunit_logs(self, activity):
         found = []
-        for path in sorted((self.logs / "files").rglob(f"{self.exeunit_name}_*.log")):
+        for path in sorted((self.logs / "files").rglob("exe-unit_*.log")):
             if activity in str(path):
                 found.append(path.read_text(errors="replace"))
         return "\n".join(found)
@@ -1788,17 +1784,18 @@ def parse_args(argv):
     ap.add_argument("--control-mib", type=int,
                     help="MiB the guest writes to /dev/null before the stream (0: no control)")
     ap.add_argument("--configs",
-                    help="configurations, in the order they alternate: old, direct, old-merged, direct-merged "
-                         "[old,direct; with --merged-supervisor direct,direct-merged]")
+                    help="configurations, in the order they alternate: old, direct, old-built, direct-built "
+                         "[old,direct; with --runtime-binary direct,direct-built]")
     ap.add_argument("--bin-dir", required=True, help="directory with yagna, ya-provider and exe-unit")
     ap.add_argument("--build-profile", required=True, help="cargo profile of --bin-dir, recorded")
     ap.add_argument("--yagna-commit", default="unknown", help="yagna commit of --bin-dir, recorded")
     ap.add_argument("--relay-bin", required=True)
     ap.add_argument("--directory-bin", required=True)
     ap.add_argument("--runtime-version", default=DEFAULT_RUNTIME_VERSION, help="ya-runtime-vm release tag")
-    ap.add_argument("--merged-supervisor",
-                    help="executable with the ExeUnit and the VM runtime in one: the plugin's supervisor and "
-                         "runtime in the -merged configurations")
+    ap.add_argument("--runtime-binary",
+                    help="ya-runtime-vm built from source: the plugin's runtime in the -built configurations")
+    ap.add_argument("--runtime-output-buffer", type=int,
+                    help="YA_RUNTIME_VM_OUTPUT_BUFFER (bytes) of the rounds of the -built configurations [not set]")
     ap.add_argument("--image-hash", default=DEFAULT_IMAGE_HASH, help="sha3-224 of the task image")
     ap.add_argument("--registry", default=os.environ.get("GOLEM_REGISTRY_URL", DEFAULT_REGISTRY),
                     help="image registry [GOLEM_REGISTRY_URL or the official one]")
@@ -1829,13 +1826,13 @@ def parse_args(argv):
     if args.calls > 0 and args.exec_trips == 0:
         ap.error("--calls needs a small Exec to ask about: --exec-trips 1 or more")
     if args.configs is None:
-        args.configs = "direct,direct-merged" if args.merged_supervisor else "old,direct"
+        args.configs = "direct,direct-built" if args.runtime_binary else "old,direct"
     args.configs = [c.strip() for c in args.configs.split(",") if c.strip()]
     for c in args.configs:
         if c not in CONFIGS:
             ap.error(f"unknown configuration {c}")
-        if is_merged(c) and not args.merged_supervisor:
-            ap.error(f"configuration {c} needs --merged-supervisor")
+        if is_built(c) and not args.runtime_binary:
+            ap.error(f"configuration {c} needs --runtime-binary")
     return args
 
 
@@ -1860,12 +1857,9 @@ def main(argv):
     (ctx.out / "logs" / "setup").mkdir(parents=True)
     bin_dir = Path(args.bin_dir).resolve()
     ctx.bins = {name: bin_dir / name for name in ("yagna", "ya-provider", "exe-unit")}
-    if args.merged_supervisor:
-        args.merged_supervisor = str(Path(args.merged_supervisor).resolve())
-        ctx.bins["merged-supervisor"] = Path(args.merged_supervisor)
-        if len(Path(args.merged_supervisor).name.encode()) > 15:
-            raise SystemExit(f"--merged-supervisor: name {Path(args.merged_supervisor).name} longer than a "
-                             f"process name")
+    if args.runtime_binary:
+        args.runtime_binary = str(Path(args.runtime_binary).resolve())
+        ctx.bins["runtime-binary"] = Path(args.runtime_binary)
     for name, path in list(ctx.bins.items()) + [("relay", Path(args.relay_bin)),
                                                 ("directory", Path(args.directory_bin))]:
         if not os.access(path, os.X_OK):
@@ -1909,8 +1903,8 @@ def main(argv):
         report["binaries"][name] = binary_info(path)
     setup["binaries_s"] = round(time.monotonic() - t, 3)
     t = time.monotonic()
-    ctx.runtimes = {merged: prepare_runtime(args, ctx.work, merged)
-                    for merged in sorted({is_merged(c) for c in args.configs})}
+    ctx.runtimes = {built: prepare_runtime(args, ctx.work, built)
+                    for built in sorted({is_built(c) for c in args.configs})}
     report["runtime"] = {k: v for k, v in next(iter(ctx.runtimes.values())).items()
                          if k in ("version", "descriptor_version", "archive_sha256")}
     setup["runtime_s"] = round(time.monotonic() - t, 3)
@@ -1963,7 +1957,7 @@ def main(argv):
             ctx.network.stop()
         ctx.image_server.close()
         if not args.keep_work:
-            for kind in ("separate", "merged"):
+            for kind in ("release", "built"):
                 shutil.rmtree(ctx.work / f"runtime-{kind}", ignore_errors=True)
     write_report(ctx, report, t0)
     bad = report["counts"]["failed"] + report["counts"]["invalid"]

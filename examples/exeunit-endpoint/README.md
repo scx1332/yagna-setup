@@ -125,17 +125,16 @@ many minutes. The build profile is recorded; with a dev profile the summary
 says first that the figures come from an unoptimized build and show only that
 the parts work, not speed.
 
-## Merged supervisor
+## Runtime built from source
 
-`--merged-supervisor <file>` names one executable that is both the ExeUnit and
-the VM runtime (`ya-exe-unit-vm`, built from the runtime's repository). The
-configurations `old-merged` and `direct-merged` use it as the plugin's
-supervisor and runtime, with the guest files of the runtime release, in place
-of `exe-unit` and the release's runtime binary; `--configs` picks the
-configurations of a run and the order they alternate in (with
-`--merged-supervisor` the default is `direct,direct-merged`). In a merged
-round the runtime has no processes of its own: its CPU and memory count as the
-ExeUnit's, so compare the figures "ExeUnit and runtime together".
+`--runtime-binary <file>` names a `ya-runtime-vm` binary built from the
+runtime's repository. The configurations `old-built` and `direct-built` use it
+in place of the release's runtime binary, with the guest files of the runtime
+release; `--configs` picks the configurations of a run and the order they
+alternate in (with `--runtime-binary` the default is `direct,direct-built`).
+`--runtime-output-buffer <bytes>` sets `YA_RUNTIME_VM_OUTPUT_BUFFER`, the
+guest's buffer for a process's output, in the rounds of the `-built`
+configurations; each round records the value.
 
 ## Workflow
 
