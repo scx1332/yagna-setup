@@ -1,10 +1,6 @@
 name: Test transfer
 
 on:
-  push:
-    branches:
-      - main
-
   workflow_dispatch:
     inputs:
       empty:
@@ -19,8 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
-      # The nodes join the shared dev testnet (yagna's default net settings);
-      # a subnet of this job's own keeps other jobs' nodes from matching.
+      # The nodes run on a hybrid net of this job's own, on the relay that
+      # advanced/hybrid_net.sh starts; the subnet of their own is a second
+      # guard against other nodes matching.
       YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
       # VM images come from a stand-in registry while registry.golem.network
       # is down; drop this line to use the official registry again.
@@ -45,6 +42,9 @@ jobs:
       - name: Prepare runtime
         run: |
           python advanced/prepare_runtime.py --num-providers 1
+
+      - name: Start the relay of the hybrid net
+        run: advanced/hybrid_net.sh start
 
 #### No real funds: the erc20 driver is told to skip allocation validation
 #### (YAGNA_DEV_SKIP_ALLOCATION_VALIDATION), so allocations validate as funded.
@@ -136,7 +136,8 @@ jobs:
           tar --zstd -cf transfer_logs.tar.zst \
             golem/requestor/yagnadir \
             golem/provider_0/providerdir \
-            golem/provider_0/yagnadir || true
+            golem/provider_0/yagnadir \
+            golem/relay/relay.log || true
 
       - name: Redact RPC credentials from logs
         id: redact_logs

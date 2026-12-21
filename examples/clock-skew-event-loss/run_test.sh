@@ -20,11 +20,13 @@
 # Exit code: 0 = no orphaned activities (fixed yagna), 1 = orphans (bug),
 # 3 = inconclusive.
 #
-# The nodes use yagna's default net settings (the p2p dev testnet) and a subnet
-# of their own, so that other nodes on that network never match.
+# The nodes run on a hybrid net of their own: the script starts the ya-relay
+# server of advanced/hybrid_net.sh and gives the nodes its settings (yagna 0.18
+# without them joins the public Golem network). They also get a subnet of their
+# own.
 #
 # Prerequisites: ./download_binaries.sh was run (golem/downloaded), node+npm,
-# sqlite3, /dev/kvm access, internet (dev testnet, task image registry).
+# sqlite3, /dev/kvm access, internet (relay download, task image registry).
 #
 # Env overrides: BIN_DIR, YAGNA_SUBNET (random), STEP (25), CYCLES (8),
 # FLIP_AFTER (3).
@@ -61,12 +63,17 @@ cp "$TESTDIR/env/requestor.env" "$RUN/requestor/.env"
 cp "$TESTDIR/env/presets.json" "$TESTDIR/env/globals.json" "$RUN/provider/providerdir/"
 echo "SUBNET=$YAGNA_SUBNET" >> "$RUN/provider/.env"
 echo "EXE_UNIT_PATH=$PLUGINS/ya-*.json" >> "$RUN/provider/.env"
+"$SETUP/advanced/hybrid_net.sh" node-env 0 >> "$RUN/requestor/.env"
+"$SETUP/advanced/hybrid_net.sh" node-env 1 >> "$RUN/provider/.env"
 echo "    subnet $YAGNA_SUBNET"
+
+echo "==> starting the relay of the hybrid net"
+"$SETUP/advanced/hybrid_net.sh" start
 
 PIDS=()
 cleanup() {
     for pid in "${PIDS[@]:-}"; do kill "$pid" 2>/dev/null || true; done
-    # On SIGTERM yagna withdraws its record from the directory; let it exit.
+    # Let the daemons exit on SIGTERM.
     for _ in $(seq 1 30); do
         running=0
         for pid in "${PIDS[@]:-}"; do kill -0 "$pid" 2>/dev/null && running=1; done
@@ -74,6 +81,7 @@ cleanup() {
         sleep 1
     done
     for pid in "${PIDS[@]:-}"; do kill -9 "$pid" 2>/dev/null || true; done
+    "$SETUP/advanced/hybrid_net.sh" stop || true
 }
 trap cleanup EXIT
 

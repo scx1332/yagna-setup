@@ -1,0 +1,220 @@
+name: Direct link
+
+# The direct link of the 0.18 release under test (download_binaries.sh): the
+# requestor's yagna sends Exec and the batch result calls straight to the
+# provider's ExeUnit. One provider and one requestor on the runner, on a
+# hybrid net of their own, the VM runtime, and a task of several Exec batches
+# (examples/debitnotetest). One run is one scenario: one job, one funded test
+# account. examples/direct-link/check.py says what each scenario checks.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'new-new: both nodes of the release under test; new-requestor-old-provider and old-requestor-new-provider: one node of yagna v0.18.2; off: both new, with YA_EXEUNIT_ENDPOINT=off'
+        type: choice
+        options: [new-new, new-requestor-old-provider, old-requestor-new-provider, 'off']
+        default: new-new
+
+jobs:
+  run_test:
+    name: Direct link (${{ inputs.scenario }})
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
+      # The nodes run on a hybrid net of this job's own, on the relay that
+      # advanced/hybrid_net.sh starts; the subnet of their own is a second
+      # guard against other nodes matching.
+      YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      # VM images come from a stand-in registry while registry.golem.network
+      # is down; drop this line to use the official registry again.
+      GOLEM_REGISTRY_URL: https://polygongas.org/registry
+      SCENARIO: ${{ inputs.scenario }}
+      # The old node of the mixed scenarios: the 0.18 release without the link.
+      OLD_YAGNA_REPO: golemfactory/yagna
+      OLD_YAGNA_TAG: v0.18.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+#### Binaries: the release under test in golem/new, v0.18.2 in golem/old
+
+      - name: Download binaries
+        run: |
+          ./download_binaries.sh new
+          case "$SCENARIO" in
+            new-requestor-old-provider | old-requestor-new-provider)
+              YAGNA_REPO="$OLD_YAGNA_REPO" YAGNA_TAG="$OLD_YAGNA_TAG" ./download_binaries.sh old
+              ;;
+          esac
+
+      - name: Choose the binaries of each node
+        run: |
+          requestor=new
+          provider=new
+          case "$SCENARIO" in
+            new-requestor-old-provider) provider=old ;;
+            old-requestor-new-provider) requestor=old ;;
+          esac
+          echo "REQUESTOR_BIN=$PWD/golem/$requestor" >> "$GITHUB_ENV"
+          echo "PROVIDER_BIN=$PWD/golem/$provider" >> "$GITHUB_ENV"
+          echo "requestor ($requestor): $("golem/$requestor/yagna" --version)"
+          echo "provider ($provider): $("golem/$provider/yagna" --version)"
+
+#### Runtime directories, the net, the account
+
+      - name: Prepare runtime
+        run: |
+          python advanced/prepare_runtime.py --num-providers 1
+          if [ "$SCENARIO" = off ]; then
+            for node in requestor provider_0; do
+              echo "YA_EXEUNIT_ENDPOINT=off" >> "golem/$node/.env"
+            done
+          fi
+          {
+            echo "EXE_UNIT_PATH=$PROVIDER_BIN/plugins/ya-*.json"
+            # broadcast the offer more often than the default (4min)
+            echo "MEAN_CYCLIC_BCAST_INTERVAL=10sec"
+          } >> golem/provider_0/.env
+          for node in requestor provider_0; do
+            echo "----- $node .env -----"
+            grep -v '^HOODI_GETH_ADDR=' "golem/$node/.env"
+          done
+
+      - name: Start the relay of the hybrid net
+        run: advanced/hybrid_net.sh start
+
+      - name: Download private key
+        run: |
+          set -x
+          curl -sSL -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" https://polygongas.org/keys/get/unused_accounts > downloaded_private_key_0.key
+          echo "Keys left $(curl -sSL -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" https://polygongas.org/keys/count/unused_accounts)"
+          # Check if the downloaded key is a valid private key
+          grep -qE '^[a-fA-F0-9]{64}$' downloaded_private_key_0.key || { echo "Error: File contents do not match expected format: $(cat downloaded_private_key_0.key)"; exit 1; }
+
+#### Nodes
+
+      - name: Run requestor
+        run: |
+          export PATH="$REQUESTOR_BIN:$PATH"
+          cd golem/requestor
+          echo "YAGNA_AUTOCONF_ID_SECRET=$(cat ../../downloaded_private_key_0.key)" >> .env
+          yagna service run &
+          ../../advanced/wait_for_yagna.sh
+          appkey=$(yagna app-key create dev_req)
+          echo "YAGNA_REQUESTOR_APPKEY=$appkey" >> "$GITHUB_ENV"
+
+      - name: Prepare provider
+        run: |
+          export PATH="$PROVIDER_BIN:$PATH"
+          cd golem/provider_0
+          golemsp setup --no-interactive
+          ya-provider preset update --no-interactive --name=vm --price="cpu=0.016" --price="duration=1.111"
+          ya-provider preset list
+
+      - name: Run provider
+        run: |
+          sudo chown "$USER" /dev/kvm
+          export PATH="$PROVIDER_BIN:$PATH"
+          cd golem/provider_0
+          yagna service run &
+          ../../advanced/wait_for_yagna.sh
+          ya-provider run &
+          # give the provider time to subscribe and broadcast its offer
+          sleep 30
+
+#### The task: an agreement, one activity, five Exec batches over two minutes
+#### (an ExeUnit closes an endpoint no requestor connected to after 60 s)
+
+      - name: Run the task
+        id: task
+        run: |
+          set -o pipefail
+          export PATH="$REQUESTOR_BIN:$PATH"
+          cd examples/debitnotetest
+          npm install --silent
+          node index.js 2>&1 | tee ../../golem/task.log
+        env:
+          EXAMPLE_STEPS: 4
+
+      - name: Save the requestor's link counters
+        if: always() && steps.task.outcome != 'skipped'
+        run: |
+          # The requestor's REST API (its default address); no app key needed.
+          curl -sf http://127.0.0.1:7465/metrics-api/v1/expose > golem/requestor/link_metrics.txt ||
+            echo "no metrics from the requestor"
+          grep '^net_exeunit_link' golem/requestor/link_metrics.txt || echo "no link counters"
+
+      - name: Wait for the ExeUnit to exit
+        if: always() && steps.task.outcome != 'skipped'
+        run: |
+          for _ in $(seq 60); do
+            pgrep -x exe-unit > /dev/null || exit 0
+            sleep 1
+          done
+          echo "an ExeUnit still runs after 60s:"
+          pgrep -ax exe-unit || true
+
+#### Stop services
+
+      - name: Stop requestor
+        if: always()
+        run: |
+          export PATH="$REQUESTOR_BIN:$PATH"
+          cd golem/requestor
+          ../../advanced/stop_yagna.sh
+
+      - name: Stop provider
+        if: always()
+        run: |
+          export PATH="$PROVIDER_BIN:$PATH"
+          cd golem/provider_0
+          ../../advanced/stop_yagna.sh
+
+#### The checks of the scenario
+
+      - name: Check the direct link
+        if: always() && steps.task.outcome != 'skipped'
+        run: |
+          set -o pipefail
+          python3 examples/direct-link/check.py "$SCENARIO" 2>&1 | tee golem/check.log
+
+#### Pack, redact and upload logs
+
+      - name: Prepare logs
+        if: always()
+        run: |
+          rm -rf golem/provider_0/providerdir/exe-unit/cache
+          tar -cf direct_link.tar --ignore-failed-read \
+            golem/requestor/yagnadir \
+            golem/requestor/link_metrics.txt \
+            golem/provider_0/yagnadir \
+            golem/provider_0/providerdir \
+            golem/relay/relay.log \
+            golem/task.log \
+            golem/check.log || true
+          xz direct_link.tar
+
+      - name: Upload logs - Set current date
+        if: always()
+        run: echo "CURRENT_DATE_FOR_UPLOAD=$(date -u +"%Y-%m-%dT%H%M%SZ")" >> "$GITHUB_ENV"
+
+      - name: Redact RPC credentials from logs
+        id: redact_logs
+        if: always()
+        run: python advanced/redact_rpc_archive.py direct_link.tar.xz
+
+      - name: Upload logs
+        if: always() && steps.redact_logs.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: direct_link_${{ inputs.scenario }}_${{ env.CURRENT_DATE_FOR_UPLOAD }}.tar.xz
+          path: direct_link.tar.xz
+
+#### Upload used private key back to the server
+
+      - name: Upload used private key back to the server
+        if: always()
+        run: |
+          grep -qE '^[a-fA-F0-9]{64}$' downloaded_private_key_0.key || { echo "Error: File contents do not match expected format: $(cat downloaded_private_key_0.key)"; exit 1; }
+          curl -sSL -H "Authorization: Bearer ${{ secrets.PRIVATE_KEY_SERVER_KEY }}" -d $(cat downloaded_private_key_0.key) https://polygongas.org/keys/add/used_accounts

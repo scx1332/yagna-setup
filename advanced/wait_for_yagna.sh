@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Waits until the yagna daemon of the node in the current directory answers
-# its REST API. yagna opens the API last, after its services and the p2p net
-# are up (which takes longer when the directory is slow), so commands run
-# after this do not race the start.
+# its REST API. yagna opens the API last, after its services and the net are
+# up, so commands run after this do not race the start.
 #
 # Usage: wait_for_yagna.sh [timeout in seconds, default 60]
 # The API URL is YAGNA_API_URL from the environment, else from ./.env (as

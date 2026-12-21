@@ -1,8 +1,10 @@
 # yagna-setup
 
-End-to-end tests of yagna 0.19.0, the release in which yagna's networking
-moves from ya-relay to golem-p2p (the `p2p` net). Tests of older yagna
-versions live in another repository. Linux x86_64 only.
+End-to-end tests of yagna 0.18 with the direct link: v0.18.2 (the hybrid net
+over ya-relay) plus one feature, a direct link from the requestor's yagna to
+the provider's ExeUnit over golem-p2p for `Exec`, `GetExecBatchResults`,
+`StreamExecBatchResults` and `GetRunningCommand`; every other call goes the
+old way. Linux x86_64 only.
 
 ## Release under test
 
@@ -12,43 +14,64 @@ release under test and the VM runtime into `golem/downloaded`:
 | variable | default |
 | --- | --- |
 | `YAGNA_REPO` | `scx1332/yagna-dev` |
-| `YAGNA_TAG` | `pre-rel-v0.19.0-p3p0` |
+| `YAGNA_TAG` | `pre-rel-v0.18.3-dev1` |
 | `RUNTIME_VM_TAG` | `v0.5.3` (`golemfactory/ya-runtime-vm`) |
 
 `YAGNA_TAG` there is the only place that pins the release; the workflows and
-test scripts take it from there.
+test scripts take it from there. `./download_binaries.sh NAME` installs into
+`golem/NAME` instead, to keep two releases side by side.
 
 ## Network
 
-The nodes run without net settings, so they use yagna 0.19.0's defaults: the
-`p2p` net with the relay and directory of the dev testnet. Nodes of other
-runs are on that network too, so every run uses a subnet of its own:
-`YAGNA_SUBNET` (each workflow job sets it to `ci-<run id>-<attempt>[-<matrix
-id>]`). Providers take it as `SUBNET`; golem-js and the examples read
-`YAGNA_SUBNET`.
+A 0.18 yagna without net settings joins the public Golem network through its
+default relay, which these tests never do. Every job runs a network of its
+own: `advanced/hybrid_net.sh start` starts a ya-relay server (release v0.7.0
+of `golemfactory/ya-relay`, checked against its digest) on `127.0.0.1:7477`
+UDP, and `advanced/hybrid_net.sh node-env N` gives node N the settings for it,
+which `advanced/prepare_runtime.py` writes into each node's `.env` (requestor
+0, `provider_N` N+1):
 
-`examples/relay-identity-switch` runs its own relay and directory (from the
-`ghcr.io/golemfactory/golem-p2p` image) and shows the settings for another
-network: `YA_NET_RELAY_URLS`, `YA_NET_DIRECTORY_URLS`, `YA_NET_RELAY_CA` and
-`YA_NET_P2P_BIND_ADDR`.
+* `YA_NET_TYPE=hybrid`, `YA_NET_RELAY_HOST=127.0.0.1:7477`;
+* `YA_NET_BIND_URL=udp://0.0.0.0:<11950+N>` (one port per node);
+* `YA_CONSENT_STATS=deny`: no metrics pushed to the Golem metrics server;
+* `YA_EXEUNIT_ENDPOINT_ADDRESSES=all`: the ExeUnit endpoints list every
+  address of the machine, so the direct link forms between nodes on one
+  runner and every workflow exercises it (the default, `public`, would leave
+  them without a link).
+
+Other 0.18 defaults that reach public infrastructure: the version check
+(`golem-releases.cdn.golem.network`, at start and daily; no setting turns it
+off, it only reads), the clock check against public NTP servers, and the
+default RPC endpoints of the payment chains (`HOODI_GETH_ADDR` replaces those
+of Hoodi). The ExeUnit endpoints and the requestor's links run without relays
+here: direct paths on the runner only.
+
+Every job also uses a subnet of its own, `YAGNA_SUBNET` (`ci-<run
+id>-<attempt>[-<matrix id>]`). Providers take it as `SUBNET`; golem-js and the
+examples read `YAGNA_SUBNET`.
 
 ## Workflows
 
+All workflows start on manual dispatch only.
+
 | workflow | what it checks | test accounts |
 | --- | --- | --- |
+| `direct_link.yml` | the direct link, one scenario per run (input `scenario`): both nodes new, a v0.18.2 provider, a v0.18.2 requestor, or the link switched off; checked by `examples/direct-link/check.py` | 1 per run |
 | `base_same_id.yml` | two golem-js clients on one requestor identity, payments | 1 per job, 4 jobs |
 | `debit_note_test.yml` | debit notes over a long activity, payments | 1 per job, 2 jobs |
 | `multi_allocations.yml` | deposit and wallet allocations, two activities on one agreement | 2 per job, 6 jobs |
 | `test_transfer.yml` | file upload and download through the exe-unit | none |
-| `graceful_shutdown.yml` | `golemsp stop --graceful` (manual dispatch only) | none |
-| `clock_skew_event_loss.yml` | regression test for golemfactory/yagna#3569 | none |
-| `relay_identity_switch.yml` | a node stays reachable after it changes its default identity | none |
+| `graceful_shutdown.yml` | `golemsp stop --graceful` | none |
+| `clock_skew_event_loss.yml` | regression test for golemfactory/yagna#3569 (fixed in 0.18.2) | none |
 | `provision_account.yml` | funds 10 new test accounts and adds them to the key server; sends the ETH of up to 10 used ones back | adds 10 |
 
+`relay_identity_switch.yml` and `exeunit_endpoint_measure.yml` test the `p2p`
+net of yagna 0.19 and do not apply to 0.18; they are on `main` only.
+
 Funded workflows take test accounts (private keys) from the key server and
-return them as used afterwards. Besides the dev testnet, the workflows depend
-on an image registry for the VM images, a Hoodi RPC and, for provisioning, the
-Golem Hoodi faucet. Repository secrets:
+return them as used afterwards. The workflows depend on the ya-relay release
+download, an image registry for the VM images, a Hoodi RPC and, for
+provisioning, the Golem Hoodi faucet. Repository secrets:
 
 * `PRIVATE_KEY_SERVER_KEY`: bearer key of the key server.
 * `HOODI_GETH_ADDR`: Hoodi RPC URL. The provisioning workflow also patches its
@@ -73,6 +96,7 @@ export PATH="$PWD/golem/downloaded:$PATH"
 export EXE_UNIT_PATH="$PWD/golem/downloaded/plugins/ya-*.json"
 export YAGNA_SUBNET="test-$(openssl rand -hex 4)"
 python3 advanced/prepare_runtime.py --num-providers 1   # golem/requestor, golem/provider_0
+advanced/hybrid_net.sh start                           # the relay of the nodes' own net
 
 printf '%s\n' YAGNA_AUTOCONF_APPKEY=66iiOdkvV29 YAGNA_APPKEY=66iiOdkvV29 \
     YA_PAYMENT_NETWORK=hoodi YAGNA_DEV_SKIP_ALLOCATION_VALIDATION=1 \
@@ -95,12 +119,13 @@ cd ../..
 kill "$(cat golem/provider_0/providerdir/ya-provider.pid)"
 (cd golem/provider_0 && ../../advanced/stop_yagna.sh)
 (cd golem/requestor && ../../advanced/stop_yagna.sh)
+advanced/hybrid_net.sh stop
 ```
 
 The other workflows follow the same pattern. Each node reads the `.env` of the
 directory it runs in. `advanced/wait_for_yagna.sh` waits there until the
 daemon's API answers; `advanced/stop_yagna.sh` stops the daemon and waits for
-it to exit, so it withdraws its record from the directory.
+it to exit.
 `examples/clock-skew-event-loss/run_test.sh` and
 `examples/relay-identity-switch/run_test.sh` start their own nodes; see the
 README next to each. `./cleanup.sh` removes `golem/`.
@@ -114,9 +139,9 @@ The other examples (`deposit-js`, `deposit-ts`, `jsexecutor`,
 `multi-allocation-double-activity/index-CoreAPI.mjs`,
 `debitnotetest/index-double-activity.js`) are not run by any workflow.
 
-## ExeUnit endpoint measurement
+## ExeUnit endpoint measurement (yagna 0.19, not for this branch)
 
-`exeunit_endpoint_measure.yml` (manual dispatch only) builds `yagna`,
+`exeunit_endpoint_measure.yml` (on `main`; manual dispatch only) builds `yagna`,
 `ya-provider` and `exe-unit` from `scx1332/yagna-dev` (input `yagna_ref`,
 default `golem-p2p`; input `build`, `release-fast` by default or `dev-fast`)
 and runs `examples/exeunit-endpoint/measure.py`: the requestor's calls to an

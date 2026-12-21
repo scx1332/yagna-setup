@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stops the yagna daemon of the node in the current directory and waits until
-# it has exited. A daemon that stops this way withdraws its record from the
-# network's directory; one killed with the job would stay listed there.
+# it has exited, so that it leaves the network cleanly rather than being
+# killed with the job.
 #
 # Usage: stop_yagna.sh [timeout in seconds, default 30]
 # Asks with `yagna service shutdown`, then sends SIGTERM if the daemon is

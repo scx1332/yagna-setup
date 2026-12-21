@@ -1,9 +1,5 @@
 name: Multi allocations
 on:
-  push:
-    branches:
-      - main
-
   workflow_dispatch:
     inputs:
       empty:
@@ -57,8 +53,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HOODI_GETH_ADDR: ${{ secrets.HOODI_GETH_ADDR }}
-      # The nodes join the shared dev testnet (yagna's default net settings);
-      # a subnet of this job's own keeps other jobs' nodes from matching.
+      # The nodes run on a hybrid net of this job's own, on the relay that
+      # advanced/hybrid_net.sh starts; the subnet of their own is a second
+      # guard against other nodes matching.
       YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.id }}
       # VM images come from a stand-in registry while registry.golem.network
       # is down; drop this line to use the official registry again.
@@ -83,6 +80,9 @@ jobs:
       - name: Prepare runtime
         run: |
           python advanced/prepare_runtime.py --num-providers ${{ matrix.number_of_providers }}
+
+      - name: Start the relay of the hybrid net
+        run: advanced/hybrid_net.sh start
 
 #### Get funding by downloading private keys with assets ready to use
       - name: Download private key 0
@@ -272,6 +272,7 @@ jobs:
           
           # append reports
           tar -rf data_${{ matrix.id }}.tar reports/*.log || true
+          tar -rf data_${{ matrix.id }}.tar golem/relay/relay.log || true
           
           xz data_${{ matrix.id }}.tar
 

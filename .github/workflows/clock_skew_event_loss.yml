@@ -4,10 +4,6 @@ name: Clock-skew event loss
 # the yagna release pinned in download_binaries.sh (which contains the fix).
 
 on:
-  push:
-    branches:
-      - main
-
   workflow_dispatch:
     inputs:
       empty:
@@ -21,8 +17,9 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
-      # The nodes join the shared dev testnet (yagna's default net settings);
-      # a subnet of this job's own keeps other jobs' nodes from matching.
+      # run_test.sh puts the nodes on a hybrid net of their own, on the relay
+      # of advanced/hybrid_net.sh; the subnet of their own is a second guard
+      # against other nodes matching.
       YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
       # VM images come from a stand-in registry while registry.golem.network
       # is down; drop this line to use the official registry again.
@@ -51,4 +48,5 @@ jobs:
           path: |
             examples/clock-skew-event-loss/run/**/*.log
             examples/clock-skew-event-loss/run/provider/yagnadir/activity.db
+            golem/relay/relay.log
           if-no-files-found: ignore
