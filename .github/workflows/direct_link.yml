@@ -1,0 +1,26 @@
+name: Direct link
+
+# The direct link of yagna 0.18 (requestor's yagna to the provider's ExeUnit).
+# The test lives on the branch yagna-0.18, with the 0.18 setup of the nodes;
+# this file only makes the workflow known on the default branch. Start it on
+# that branch: "Run workflow", "Use workflow from: yagna-0.18".
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'new-new: both nodes of the release under test; new-requestor-old-provider and old-requestor-new-provider: one node of yagna v0.18.2; off: both new, with YA_EXEUNIT_ENDPOINT=off'
+        type: choice
+        options: [new-new, new-requestor-old-provider, old-requestor-new-provider, 'off']
+        default: new-new
+
+jobs:
+  run_test:
+    name: Direct link (start it on the branch yagna-0.18)
+    timeout-minutes: 2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Not on this branch
+        run: |
+          echo "::error::The direct link test runs on the branch yagna-0.18, not on ${{ github.ref_name }}."
+          exit 1
