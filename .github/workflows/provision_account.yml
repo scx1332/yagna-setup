@@ -4,6 +4,12 @@ on:
     branches:
       - main
 
+  # Tops the pool up every hour: 10 accounts a run, none once the pool holds
+  # more than 400 (the first step). Scheduled runs start from the default
+  # branch only.
+  schedule:
+    - cron: '17 * * * *'
+
   workflow_dispatch:
     inputs:
       empty:
