@@ -2,7 +2,7 @@
 
 End-to-end tests of yagna 0.18 with the direct link: v0.18.2 (the hybrid net
 over ya-relay) plus one feature, a direct link from the requestor's yagna to
-the provider's ExeUnit over golem-p2p for `Exec`, `GetExecBatchResults`,
+the provider's ExeUnit over iroh for `Exec`, `GetExecBatchResults`,
 `StreamExecBatchResults` and `GetRunningCommand`; every other call goes the
 old way. Linux x86_64 only.
 
@@ -14,7 +14,7 @@ release under test and the VM runtime into `golem/downloaded`:
 | variable | default |
 | --- | --- |
 | `YAGNA_REPO` | `scx1332/yagna-dev` |
-| `YAGNA_TAG` | `pre-rel-v0.18.3-dev1` |
+| `YAGNA_TAG` | `pre-rel-v0.18.3-dev2` |
 | `RUNTIME_VM_TAG` | `v0.5.3` (`golemfactory/ya-runtime-vm`) |
 
 `YAGNA_TAG` there is the only place that pins the release; the workflows and
