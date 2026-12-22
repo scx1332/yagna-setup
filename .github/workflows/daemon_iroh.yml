@@ -1,0 +1,233 @@
+name: Daemon iroh transport
+
+# The iroh transport between two yagna daemons (golemfactory/yagna, pull
+# request 34): Reliable calls travel over iroh, with ya-relay as the fallback.
+# Two daemons built from one commit run on the runner, on a ya-relay server of
+# the job's own (the release with alternative addresses), and
+# examples/daemon-iroh/check.py runs the two-node check of the pull request's
+# docs/yagna/iroh-cli.md: each node publishes its ticket, finds the other's,
+# completes a call over iroh, and uses ya-relay again once one of them runs
+# with iroh switched off.
+#
+# No provider, no task, no test account. The daemons take their iroh relays
+# from DNS (_iroh_relay._tcp.dev.golem.network) or, without a record, from
+# iroh's public relays; the QUIC traffic between the two nodes crosses one of
+# them. One run is one job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      yagna_ref:
+        description: 'commit of golemfactory/yagna to build and test (full SHA)'
+        default: '168e35b13a5af5441d84d59c4499b6223fefa98b'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  run_test:
+    name: Daemon iroh transport
+    timeout-minutes: 100
+    runs-on: ubuntu-latest
+    env:
+      YAGNA_REF: ${{ inputs.yagna_ref }}
+      YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      # The ya-relay server with alternative addresses, checked against the
+      # digest of its release.
+      RELAY_TAG: v0.3.2
+      RELAY_SHA256: e24cc0f8fe036819fe524327ae479680ef40b6c8890f9e92d5515ef43770b5c3
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the commit to build
+        run: |
+          [[ $YAGNA_REF =~ ^[0-9a-f]{40}$ ]] || { echo "a full commit SHA expected, got: $YAGNA_REF"; exit 1; }
+
+      - name: Check out yagna
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: golemfactory/yagna
+          ref: ${{ inputs.yagna_ref }}
+          path: yagna-src
+          persist-credentials: false
+
+#### Build: yagna only, once per commit and toolchain
+
+      - name: Versions
+        id: v
+        run: |
+          set -euo pipefail
+          # The tool versions of yagna's own CI (its mise.toml).
+          rust=$(sed -n 's/^rust = { version = "\([0-9.]*\)".*/\1/p' yagna-src/mise.toml)
+          protoc=$(sed -n 's/^protoc = "\([0-9.]*\)"$/\1/p' yagna-src/mise.toml)
+          [[ -n $rust && -n $protoc ]] || { echo "no rust or protoc version in yagna-src/mise.toml"; exit 1; }
+          {
+            echo "yagna_commit=$(git -C yagna-src rev-parse HEAD)"
+            echo "rust=$rust"
+            echo "protoc=$protoc"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Cached yagna binary
+        id: yagna-bin
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/bin
+          key: daemon-iroh-yagna-${{ steps.v.outputs.yagna_commit }}-rust-${{ steps.v.outputs.rust }}
+
+      - name: Install Rust and protoc
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        env:
+          RUST: ${{ steps.v.outputs.rust }}
+          PROTOC_VERSION: ${{ steps.v.outputs.protoc }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        with:
+          workspaces: yagna-src
+          prefix-key: daemon-iroh-v1
+          cache-on-failure: true
+
+      - name: Build yagna
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        working-directory: yagna-src
+        run: |
+          set -euo pipefail
+          # The repository has no fast profile of its own: release without
+          # LTO and without debug information, defined here.
+          time cargo build --locked -p yagna --profile release-fast \
+            --config 'profile.release-fast.inherits="release"' \
+            --config 'profile.release-fast.lto="off"' \
+            --config 'profile.release-fast.debug=false'
+          mkdir -p ../golem/bin
+          cp target/release-fast/yagna ../golem/bin/
+
+      - name: Save yagna binary
+        if: steps.yagna-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: golem/bin
+          key: ${{ steps.yagna-bin.outputs.cache-primary-key }}
+
+#### The net of the job: a ya-relay server on 127.0.0.1, two node directories
+
+      - name: Download the relay server
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/ya-relay-server"
+          curl -fsSL -o "$bin" "https://github.com/golemfactory/ya-relay/releases/download/$RELAY_TAG/ya-relay-server"
+          echo "$RELAY_SHA256  $bin" | sha256sum --check
+          chmod +x "$bin"
+          echo "YA_RELAY_SERVER_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Prepare runtime
+        run: |
+          # Node A is golem/requestor, node B is golem/provider_0: the
+          # directories of the other tests, here two plain daemons.
+          python advanced/prepare_runtime.py --num-providers 1
+          echo "YAGNA_BIN=$PWD/golem/bin" >> "$GITHUB_ENV"
+          golem/bin/yagna --version
+          for node in requestor provider_0; do
+            echo "----- $node .env -----"
+            cat "golem/$node/.env"
+          done
+
+      - name: Start the relay of the hybrid net
+        run: advanced/hybrid_net.sh start
+
+#### Both nodes with iroh (the default)
+
+      - name: Run node A
+        run: |
+          export PATH="$YAGNA_BIN:$PATH"
+          cd golem/requestor
+          yagna service run > ../node_a.out 2>&1 &
+          ../../advanced/wait_for_yagna.sh
+
+      - name: Run node B
+        run: |
+          export PATH="$YAGNA_BIN:$PATH"
+          cd golem/provider_0
+          yagna service run > ../node_b.out 2>&1 &
+          ../../advanced/wait_for_yagna.sh
+
+      - name: Check with iroh on both nodes
+        id: both_on
+        run: |
+          set -o pipefail
+          python3 examples/daemon-iroh/check.py both-on 2>&1 | tee golem/check_both_on.log
+
+#### Node B without iroh: calls fall back to ya-relay
+
+      - name: Restart node B with iroh switched off
+        id: restart_b
+        if: always() && steps.both_on.outcome != 'skipped'
+        run: |
+          export PATH="$YAGNA_BIN:$PATH"
+          cd golem/provider_0
+          ../../advanced/stop_yagna.sh
+          echo "YA_NET_IROH_ENABLED=false" >> .env
+          yagna service run > ../node_b_off.out 2>&1 &
+          ../../advanced/wait_for_yagna.sh
+
+      - name: Check with iroh off on node B
+        if: always() && steps.restart_b.outcome == 'success'
+        run: |
+          set -o pipefail
+          python3 examples/daemon-iroh/check.py b-off 2>&1 | tee golem/check_b_off.log
+
+#### Stop services
+
+      - name: Stop node A
+        if: always()
+        run: |
+          export PATH="$YAGNA_BIN:$PATH"
+          cd golem/requestor
+          ../../advanced/stop_yagna.sh
+
+      - name: Stop node B
+        if: always()
+        run: |
+          export PATH="$YAGNA_BIN:$PATH"
+          cd golem/provider_0
+          ../../advanced/stop_yagna.sh
+
+      - name: Stop the relay
+        if: always()
+        run: advanced/hybrid_net.sh stop
+
+#### Pack and upload logs (the job has no secrets: nothing to redact)
+
+      - name: Prepare logs
+        if: always()
+        run: |
+          tar -cf daemon_iroh.tar --ignore-failed-read \
+            golem/requestor/yagnadir \
+            golem/provider_0/yagnadir \
+            golem/relay/relay.log \
+            golem/node_a.out \
+            golem/node_b.out \
+            golem/node_b_off.out \
+            golem/iroh-check \
+            golem/check_both_on.log \
+            golem/check_b_off.log || true
+          xz daemon_iroh.tar
+          echo "CURRENT_DATE_FOR_UPLOAD=$(date -u +"%Y-%m-%dT%H%M%SZ")" >> "$GITHUB_ENV"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: daemon_iroh_${{ env.CURRENT_DATE_FOR_UPLOAD }}.tar.xz
+          path: daemon_iroh.tar.xz
