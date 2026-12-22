@@ -1,0 +1,28 @@
+name: Daemon iroh transport
+
+# The iroh transport between two yagna daemons (golemfactory/yagna, pull
+# request 34). The test lives on the branch yagna-0.18, with the 0.18 setup of
+# the nodes; this file only makes the workflow known on the default branch.
+# Start it on that branch: "Run workflow", "Use workflow from: yagna-0.18".
+
+on:
+  workflow_dispatch:
+    inputs:
+      yagna_ref:
+        description: 'commit of golemfactory/yagna to build and test (full SHA)'
+        default: '168e35b13a5af5441d84d59c4499b6223fefa98b'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  run_test:
+    name: Daemon iroh transport (start it on the branch yagna-0.18)
+    timeout-minutes: 2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Not on this branch
+        run: |
+          echo "::error::The daemon iroh test runs on the branch yagna-0.18, not on ${{ github.ref_name }}."
+          exit 1
