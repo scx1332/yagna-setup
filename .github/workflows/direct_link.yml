@@ -5,20 +5,35 @@ name: Direct link
 # provider's ExeUnit. One provider and one requestor on the runner, on a
 # hybrid net of their own, the VM runtime, and a task of several Exec batches
 # (examples/debitnotetest). One run is one scenario: one job, one funded test
-# account. examples/direct-link/check.py says what each scenario checks.
+# account.
+#
+# Two builds of the link can be tested (input `build`):
+# * control-machine: the ExeUnit has an iroh endpoint of its own and the
+#   methods GetExeUnitAddress and AddControlMachine (pre-rel-v0.18.3-dev3, on
+#   top of the iroh transport between daemons). Its endpoints use Golem's iroh
+#   relay, found through DNS; the daemons stay on the job's ya-relay server,
+#   which takes no alternative addresses. Checks:
+#   examples/direct-link/check_control_machine.py.
+# * endpoint: the earlier build, with ConnectEndpoint on the provider's yagna
+#   (the default of download_binaries.sh). Checks: examples/direct-link/check.py.
 
 on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'new-new: both nodes of the release under test; new-requestor-old-provider and old-requestor-new-provider: one node of yagna v0.18.2; off: both new, with YA_EXEUNIT_ENDPOINT=off'
+        description: 'new-new: both nodes of the release under test; new-requestor-old-provider and old-requestor-new-provider: one node of yagna v0.18.2; off: both new, with the link switched off'
         type: choice
         options: [new-new, new-requestor-old-provider, old-requestor-new-provider, 'off']
         default: new-new
+      build:
+        description: 'control-machine: pre-rel-v0.18.3-dev3 (GetExeUnitAddress, AddControlMachine); endpoint: pre-rel-v0.18.3-dev2 (ConnectEndpoint)'
+        type: choice
+        options: [control-machine, endpoint]
+        default: control-machine
 
 jobs:
   run_test:
-    name: Direct link (${{ inputs.scenario }})
+    name: Direct link (${{ inputs.build }}, ${{ inputs.scenario }})
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
@@ -31,6 +46,8 @@ jobs:
       # is down; drop this line to use the official registry again.
       GOLEM_REGISTRY_URL: https://polygongas.org/registry
       SCENARIO: ${{ inputs.scenario }}
+      BUILD: ${{ inputs.build }}
+      CONTROL_MACHINE_TAG: pre-rel-v0.18.3-dev3
       # The old node of the mixed scenarios: the 0.18 release without the link.
       OLD_YAGNA_REPO: golemfactory/yagna
       OLD_YAGNA_TAG: v0.18.2
@@ -41,6 +58,9 @@ jobs:
 
       - name: Download binaries
         run: |
+          if [ "$BUILD" = control-machine ]; then
+            export YAGNA_TAG="$CONTROL_MACHINE_TAG"
+          fi
           ./download_binaries.sh new
           case "$SCENARIO" in
             new-requestor-old-provider | old-requestor-new-provider)
@@ -66,9 +86,18 @@ jobs:
       - name: Prepare runtime
         run: |
           python advanced/prepare_runtime.py --num-providers 1
+          off="YA_EXEUNIT_ENDPOINT=off"
+          if [ "$BUILD" = control-machine ]; then
+            # The switch of the iroh transport; the link follows it. The
+            # ExeUnit gets it from the environment of ya-provider.
+            off="YA_NET_IROH_ENABLED=false"
+            # The requestor logs a link that could not be set up, and calls
+            # repeated through the provider, at debug only.
+            echo "RUST_LOG=info,ya_activity::requestor::link=debug" >> golem/requestor/.env
+          fi
           if [ "$SCENARIO" = off ]; then
             for node in requestor provider_0; do
-              echo "YA_EXEUNIT_ENDPOINT=off" >> "golem/$node/.env"
+              echo "$off" >> "golem/$node/.env"
             done
           fi
           {
@@ -181,7 +210,11 @@ jobs:
         if: always() && steps.task.outcome != 'skipped'
         run: |
           set -o pipefail
-          python3 examples/direct-link/check.py "$SCENARIO" 2>&1 | tee golem/check.log
+          script=check.py
+          if [ "$BUILD" = control-machine ]; then
+            script=check_control_machine.py
+          fi
+          python3 "examples/direct-link/$script" "$SCENARIO" 2>&1 | tee golem/check.log
 
 #### Pack, redact and upload logs
 
@@ -212,7 +245,7 @@ jobs:
         if: always() && steps.redact_logs.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: direct_link_${{ inputs.scenario }}_${{ env.CURRENT_DATE_FOR_UPLOAD }}.tar.xz
+          name: direct_link_${{ inputs.build }}_${{ inputs.scenario }}_${{ env.CURRENT_DATE_FOR_UPLOAD }}.tar.xz
           path: direct_link.tar.xz
 
 #### Upload used private key back to the server
