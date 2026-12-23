@@ -9,10 +9,20 @@ name: Daemon iroh transport
 # completes a call over iroh, and uses ya-relay again once one of them runs
 # with iroh switched off.
 #
+# The other scenarios are the compatibility cases, with the same script:
+#   old-a, old-b   one node runs the yagna 0.18.2 release (no iroh), the other
+#                  the build: calls between them stay on ya-relay, in both
+#                  directions;
+#   legacy-relay   both nodes run the build, on a ya-relay server without
+#                  alternative addresses (the release advanced/hybrid_net.sh
+#                  downloads): no ticket is published, calls stay on ya-relay.
+#
 # No provider, no task, no test account. The daemons take their iroh relays
 # from DNS (_iroh_relay._tcp.dev.golem.network) or, without a record, from
 # iroh's public relays; the QUIC traffic between the two nodes crosses one of
 # them. One run is one job.
+
+run-name: "Daemon iroh transport: ${{ inputs.scenario }}"
 
 on:
   workflow_dispatch:
@@ -21,22 +31,36 @@ on:
         description: 'commit of golemfactory/yagna to build and test (full SHA)'
         default: '168e35b13a5af5441d84d59c4499b6223fefa98b'
         required: true
+      scenario:
+        description: 'same-build: both nodes run the build; old-a, old-b: that node runs yagna 0.18.2; legacy-relay: ya-relay server without alternative addresses'
+        type: choice
+        options:
+          - same-build
+          - old-a
+          - old-b
+          - legacy-relay
+        default: same-build
 
 permissions:
   contents: read
 
 jobs:
   run_test:
-    name: Daemon iroh transport
+    name: Daemon iroh transport (${{ inputs.scenario }})
     timeout-minutes: 100
     runs-on: ubuntu-latest
     env:
       YAGNA_REF: ${{ inputs.yagna_ref }}
+      SCENARIO: ${{ inputs.scenario }}
       YAGNA_SUBNET: ci-${{ github.run_id }}-${{ github.run_attempt }}
       # The ya-relay server with alternative addresses, checked against the
       # digest of its release.
       RELAY_TAG: v0.3.2
       RELAY_SHA256: e24cc0f8fe036819fe524327ae479680ef40b6c8890f9e92d5515ef43770b5c3
+      # The release of yagna before the iroh transport (the requestor bundle
+      # holds the yagna binary), checked against the digest of the asset.
+      OLD_YAGNA_TAG: v0.18.2
+      OLD_YAGNA_SHA256: a042beefd7710137388aa93cd4db9416728d94fc2a51ba5d48bfda21c450fc4c
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,6 +147,8 @@ jobs:
 #### The net of the job: a ya-relay server on 127.0.0.1, two node directories
 
       - name: Download the relay server
+        # legacy-relay runs the server advanced/hybrid_net.sh downloads.
+        if: inputs.scenario != 'legacy-relay'
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/ya-relay-server"
@@ -131,13 +157,36 @@ jobs:
           chmod +x "$bin"
           echo "YA_RELAY_SERVER_BIN=$bin" >> "$GITHUB_ENV"
 
+      - name: Download yagna 0.18.2
+        if: inputs.scenario == 'old-a' || inputs.scenario == 'old-b'
+        run: |
+          set -euo pipefail
+          bundle="golem-requestor-linux-$OLD_YAGNA_TAG"
+          curl -fsSL -o "$RUNNER_TEMP/$bundle.tar.gz" \
+            "https://github.com/golemfactory/yagna/releases/download/$OLD_YAGNA_TAG/$bundle.tar.gz"
+          echo "$OLD_YAGNA_SHA256  $RUNNER_TEMP/$bundle.tar.gz" | sha256sum --check
+          mkdir -p golem/bin-old
+          tar -xzf "$RUNNER_TEMP/$bundle.tar.gz" -C golem/bin-old --strip-components=1
+          [[ -x golem/bin-old/yagna ]] || { echo "no yagna binary in $bundle"; ls -la golem/bin-old; exit 1; }
+          golem/bin-old/yagna --version
+
       - name: Prepare runtime
         run: |
+          set -euo pipefail
           # Node A is golem/requestor, node B is golem/provider_0: the
           # directories of the other tests, here two plain daemons.
           python advanced/prepare_runtime.py --num-providers 1
-          echo "YAGNA_BIN=$PWD/golem/bin" >> "$GITHUB_ENV"
-          golem/bin/yagna --version
+          bin_a="$PWD/golem/bin" bin_b="$PWD/golem/bin"
+          case "$SCENARIO" in
+            old-a) bin_a="$PWD/golem/bin-old" ;;
+            old-b) bin_b="$PWD/golem/bin-old" ;;
+          esac
+          {
+            echo "YAGNA_BIN_A=$bin_a"
+            echo "YAGNA_BIN_B=$bin_b"
+          } >> "$GITHUB_ENV"
+          echo "node A: $("$bin_a/yagna" --version)"
+          echo "node B: $("$bin_b/yagna" --version)"
           for node in requestor provider_0; do
             echo "----- $node .env -----"
             cat "golem/$node/.env"
@@ -146,24 +195,25 @@ jobs:
       - name: Start the relay of the hybrid net
         run: advanced/hybrid_net.sh start
 
-#### Both nodes with iroh (the default)
+#### The two nodes, then the check of both with iroh (the default)
 
       - name: Run node A
         run: |
-          export PATH="$YAGNA_BIN:$PATH"
+          export PATH="$YAGNA_BIN_A:$PATH"
           cd golem/requestor
           yagna service run > ../node_a.out 2>&1 &
           ../../advanced/wait_for_yagna.sh
 
       - name: Run node B
         run: |
-          export PATH="$YAGNA_BIN:$PATH"
+          export PATH="$YAGNA_BIN_B:$PATH"
           cd golem/provider_0
           yagna service run > ../node_b.out 2>&1 &
           ../../advanced/wait_for_yagna.sh
 
       - name: Check with iroh on both nodes
         id: both_on
+        if: inputs.scenario == 'same-build'
         run: |
           set -o pipefail
           python3 examples/daemon-iroh/check.py both-on 2>&1 | tee golem/check_both_on.log
@@ -174,7 +224,7 @@ jobs:
         id: restart_b
         if: always() && steps.both_on.outcome != 'skipped'
         run: |
-          export PATH="$YAGNA_BIN:$PATH"
+          export PATH="$YAGNA_BIN_B:$PATH"
           cd golem/provider_0
           ../../advanced/stop_yagna.sh
           echo "YA_NET_IROH_ENABLED=false" >> .env
@@ -187,19 +237,34 @@ jobs:
           set -o pipefail
           python3 examples/daemon-iroh/check.py b-off 2>&1 | tee golem/check_b_off.log
 
+#### The compatibility cases
+
+      - name: Check with yagna 0.18.2 on one node
+        if: inputs.scenario == 'old-a' || inputs.scenario == 'old-b'
+        run: |
+          set -o pipefail
+          old=A; [[ $SCENARIO == old-b ]] && old=B
+          python3 examples/daemon-iroh/check.py mixed --old "$old" 2>&1 | tee golem/check_mixed.log
+
+      - name: Check on a ya-relay server without alternative addresses
+        if: inputs.scenario == 'legacy-relay'
+        run: |
+          set -o pipefail
+          python3 examples/daemon-iroh/check.py legacy-relay 2>&1 | tee golem/check_legacy_relay.log
+
 #### Stop services
 
       - name: Stop node A
         if: always()
         run: |
-          export PATH="$YAGNA_BIN:$PATH"
+          export PATH="$YAGNA_BIN_A:$PATH"
           cd golem/requestor
           ../../advanced/stop_yagna.sh
 
       - name: Stop node B
         if: always()
         run: |
-          export PATH="$YAGNA_BIN:$PATH"
+          export PATH="$YAGNA_BIN_B:$PATH"
           cd golem/provider_0
           ../../advanced/stop_yagna.sh
 
@@ -221,7 +286,9 @@ jobs:
             golem/node_b_off.out \
             golem/iroh-check \
             golem/check_both_on.log \
-            golem/check_b_off.log || true
+            golem/check_b_off.log \
+            golem/check_mixed.log \
+            golem/check_legacy_relay.log || true
           xz daemon_iroh.tar
           echo "CURRENT_DATE_FOR_UPLOAD=$(date -u +"%Y-%m-%dT%H%M%SZ")" >> "$GITHUB_ENV"
 
@@ -229,5 +296,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: daemon_iroh_${{ env.CURRENT_DATE_FOR_UPLOAD }}.tar.xz
+          name: daemon_iroh_${{ inputs.scenario }}_${{ env.CURRENT_DATE_FOR_UPLOAD }}.tar.xz
           path: daemon_iroh.tar.xz
