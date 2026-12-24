@@ -10,28 +10,27 @@ Run it after the task, with the nodes stopped, from the repository root:
 
 This build has no counters for the link, so the checks read log lines only:
 
-* the requestor's yagna log: "direct link to the ExeUnit" when the link is
-  up. Two more lines are written at debug: "no link to the ExeUnit: ..." when
-  it could not be set up, and "..., calling through the provider" for each
-  call that failed on the link and was repeated through the provider's yagna.
-  A release build of yagna has no debug lines at all (a dev-dependency of the
-  package turns on log/release_max_level_info, whatever RUST_LOG says), so on
-  such a build these two never show and their absence proves nothing;
+* the requestor's yagna log, at its default level: "direct link to the
+  ExeUnit" when the link is up, "no link to the ExeUnit: ..." (info) when it
+  could not be set up, and "..., calling through the provider" (warn) for
+  each call that failed on the link and was repeated through the provider's
+  yagna. (Up to pre-rel-v0.18.3-dev5 the last two were at debug, and a
+  release build of yagna has no debug lines at all, whatever RUST_LOG says.);
 * the ExeUnit logs: "ExeUnit link endpoint: <key>" when the endpoint is open,
   "ExeUnit link: call failed" for a call that failed on its side.
 
 What they show and what they do not: once the link is up, the requestor sends
-every call of the activity over it and logs each one that fails there (at
-debug, see above). No line counts the calls on the link. The calls before that moment (the link is
+every call of the activity over it and logs each one that fails there. So a
+link that came up with no failed call means the calls after that moment went
+over the link; no line counts them. The calls before that moment (the link is
 set up in the background, from the first call on) go through the provider.
 
 The scenarios:
 
 * new-new: the ExeUnit opened its endpoint, the link came up, no call failed
   on it.
-* new-requestor-old-provider: the ExeUnit is old. No endpoint, no link; the
-  task ran on the present path. That the requestor asked for the address is
-  not visible on a release build.
+* new-requestor-old-provider: the ExeUnit is old. The requestor asked for the
+  address, got an error and stayed on the present path.
 * old-requestor-new-provider: the requestor is old. The ExeUnit opened its
   endpoint; nothing connected.
 * off: both new, YA_NET_IROH_ENABLED=false on both. No endpoint, no link.
@@ -134,7 +133,8 @@ def main():
               f"requestor: no call failed on the link and was repeated: {len(repeated)}")
         check(failed_calls == 0, f"ExeUnit: no call failed on the link: {failed_calls}")
     elif scenario == "new-requestor-old-provider":
-        print(f"NOTE: requestor: 'no link to the ExeUnit' lines (debug): {no_link[:2]}")
+        check(len(no_link) >= 1,
+              f"requestor: asked for the address and got no link: {no_link[:2]}")
         check(not up, f"requestor: no link came up: {len(up)}")
         check(not repeated, f"requestor: no call was sent on a link: {len(repeated)}")
     else:  # old requestor, or the link switched off

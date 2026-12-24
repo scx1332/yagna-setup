@@ -9,7 +9,7 @@ name: Direct link
 #
 # Two builds of the link can be tested (input `build`):
 # * control-machine: the ExeUnit has an iroh endpoint of its own and the
-#   methods GetExeUnitAddress and AddControlMachine (pre-rel-v0.18.3-dev5, on
+#   methods GetExeUnitAddress and AddControlMachine (pre-rel-v0.18.3-dev6, on
 #   top of the iroh transport between daemons). Its endpoints use Golem's iroh
 #   relay, found through DNS; the daemons stay on the job's ya-relay server,
 #   which takes no alternative addresses. Checks:
@@ -26,7 +26,7 @@ on:
         options: [new-new, new-requestor-old-provider, old-requestor-new-provider, 'off']
         default: new-new
       build:
-        description: 'control-machine: pre-rel-v0.18.3-dev5 (GetExeUnitAddress, AddControlMachine); endpoint: pre-rel-v0.18.3-dev2 (ConnectEndpoint)'
+        description: 'control-machine: pre-rel-v0.18.3-dev6 (GetExeUnitAddress, AddControlMachine); endpoint: pre-rel-v0.18.3-dev2 (ConnectEndpoint)'
         type: choice
         options: [control-machine, endpoint]
         default: control-machine
@@ -47,7 +47,7 @@ jobs:
       GOLEM_REGISTRY_URL: https://polygongas.org/registry
       SCENARIO: ${{ inputs.scenario }}
       BUILD: ${{ inputs.build }}
-      CONTROL_MACHINE_TAG: pre-rel-v0.18.3-dev5
+      CONTROL_MACHINE_TAG: pre-rel-v0.18.3-dev6
       # The old node of the mixed scenarios: the 0.18 release without the link.
       OLD_YAGNA_REPO: golemfactory/yagna
       OLD_YAGNA_TAG: v0.18.2
@@ -91,9 +91,7 @@ jobs:
             # The switch of the iroh transport; the link follows it. The
             # ExeUnit gets it from the environment of ya-provider.
             off="YA_NET_IROH_ENABLED=false"
-            # A release build of yagna has no debug lines, so nothing below
-            # info is asked for.
-            echo "RUST_LOG=info,iroh=warn" >> golem/requestor/.env
+            # RUST_LOG is left unset: the nodes log at their defaults.
           fi
           if [ "$SCENARIO" = off ]; then
             for node in requestor provider_0; do
