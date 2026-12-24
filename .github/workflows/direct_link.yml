@@ -30,6 +30,10 @@ on:
         type: choice
         options: [control-machine, endpoint]
         default: control-machine
+      diagnose:
+        description: 'the requestor logs ya_activity and ya_service_bus at debug'
+        type: boolean
+        default: false
 
 jobs:
   run_test:
@@ -46,6 +50,7 @@ jobs:
       # is down; drop this line to use the official registry again.
       GOLEM_REGISTRY_URL: https://polygongas.org/registry
       SCENARIO: ${{ inputs.scenario }}
+      DIAGNOSE: ${{ inputs.diagnose }}
       BUILD: ${{ inputs.build }}
       CONTROL_MACHINE_TAG: pre-rel-v0.18.3-dev5
       # The old node of the mixed scenarios: the 0.18 release without the link.
@@ -93,7 +98,11 @@ jobs:
             off="YA_NET_IROH_ENABLED=false"
             # The requestor logs a link that could not be set up, and calls
             # repeated through the provider, at debug only.
-            echo "RUST_LOG=info,iroh=warn,ya_activity::requestor::link=debug" >> golem/requestor/.env
+            log="info,iroh=warn,ya_activity::requestor::link=debug"
+            if [ "$DIAGNOSE" = true ]; then
+              log="$log,ya_activity=debug,ya_service_bus=debug"
+            fi
+            echo "RUST_LOG=$log" >> golem/requestor/.env
           fi
           if [ "$SCENARIO" = off ]; then
             for node in requestor provider_0; do
@@ -128,7 +137,8 @@ jobs:
           export PATH="$REQUESTOR_BIN:$PATH"
           cd golem/requestor
           echo "YAGNA_AUTOCONF_ID_SECRET=$(cat ../../downloaded_private_key_0.key)" >> .env
-          yagna service run &
+          # What the daemon writes outside its log (a panic of a task) is kept too.
+          RUST_BACKTRACE=1 yagna service run > yagnadir.stderr.log 2>&1 &
           ../../advanced/wait_for_yagna.sh
           appkey=$(yagna app-key create dev_req)
           echo "YAGNA_REQUESTOR_APPKEY=$appkey" >> "$GITHUB_ENV"
@@ -225,6 +235,7 @@ jobs:
           tar -cf direct_link.tar --ignore-failed-read \
             golem/requestor/yagnadir \
             golem/requestor/link_metrics.txt \
+            golem/requestor/yagnadir.stderr.log \
             golem/provider_0/yagnadir \
             golem/provider_0/providerdir \
             golem/relay/relay.log \
