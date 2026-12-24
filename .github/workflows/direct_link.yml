@@ -9,7 +9,7 @@ name: Direct link
 #
 # Two builds of the link can be tested (input `build`):
 # * control-machine: the ExeUnit has an iroh endpoint of its own and the
-#   methods GetExeUnitAddress and AddControlMachine (pre-rel-v0.18.3-dev3, on
+#   methods GetExeUnitAddress and AddControlMachine (pre-rel-v0.18.3-dev5, on
 #   top of the iroh transport between daemons). Its endpoints use Golem's iroh
 #   relay, found through DNS; the daemons stay on the job's ya-relay server,
 #   which takes no alternative addresses. Checks:
@@ -26,7 +26,7 @@ on:
         options: [new-new, new-requestor-old-provider, old-requestor-new-provider, 'off']
         default: new-new
       build:
-        description: 'control-machine: pre-rel-v0.18.3-dev3 (GetExeUnitAddress, AddControlMachine); endpoint: pre-rel-v0.18.3-dev2 (ConnectEndpoint)'
+        description: 'control-machine: pre-rel-v0.18.3-dev5 (GetExeUnitAddress, AddControlMachine); endpoint: pre-rel-v0.18.3-dev2 (ConnectEndpoint)'
         type: choice
         options: [control-machine, endpoint]
         default: control-machine
@@ -47,7 +47,7 @@ jobs:
       GOLEM_REGISTRY_URL: https://polygongas.org/registry
       SCENARIO: ${{ inputs.scenario }}
       BUILD: ${{ inputs.build }}
-      CONTROL_MACHINE_TAG: pre-rel-v0.18.3-dev3
+      CONTROL_MACHINE_TAG: pre-rel-v0.18.3-dev5
       # The old node of the mixed scenarios: the 0.18 release without the link.
       OLD_YAGNA_REPO: golemfactory/yagna
       OLD_YAGNA_TAG: v0.18.2
@@ -93,7 +93,7 @@ jobs:
             off="YA_NET_IROH_ENABLED=false"
             # The requestor logs a link that could not be set up, and calls
             # repeated through the provider, at debug only.
-            echo "RUST_LOG=info,ya_activity::requestor::link=debug" >> golem/requestor/.env
+            echo "RUST_LOG=info,iroh=warn,ya_activity::requestor::link=debug" >> golem/requestor/.env
           fi
           if [ "$SCENARIO" = off ]; then
             for node in requestor provider_0; do
